@@ -185,15 +185,6 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*models.User, error) {
 			_, _ = s.db.Exec("UPDATE user_sessions SET last_active_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash)
 			return &user, nil
 		}
-
-		err = s.db.QueryRow(`
-			SELECT id, username, email, first_name, last_name, is_superuser, is_staff, is_active, date_joined
-			FROM users WHERE auth_token = ? AND is_active = 1
-		`, cookie.Value).Scan(&user.ID, &user.Username, &user.Email, &user.FirstName, &user.LastName, &user.IsSuperuser, &user.IsStaff, &user.IsActive, &user.DateJoined)
-		if err == nil {
-			_ = s.CreateSession(user.ID, cookie.Value, r)
-			return &user, nil
-		}
 	}
 
 	// 3. Fallback auto-auth ONLY IF explicitly enabled via PAPERLESS_AUTO_LOGIN (default true)

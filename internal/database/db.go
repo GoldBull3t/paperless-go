@@ -541,6 +541,33 @@ func (db *DB) migrate() error {
 				return nil
 			},
 		},
+		{
+			version: 9,
+			name:    "0009_fts_zstd_trigger_guard",
+			run: func(db *DB) error {
+				var docsExists int
+				_ = db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='documents'").Scan(&docsExists)
+				if docsExists == 0 {
+					return nil
+				}
+				statements := []string{
+					"DROP TRIGGER IF EXISTS documents_ai",
+					"DROP TRIGGER IF EXISTS documents_au",
+					`CREATE TRIGGER documents_ai AFTER INSERT ON documents WHEN substr(new.content, 1, 5) != 'zstd:' BEGIN
+						INSERT OR REPLACE INTO documents_fts (rowid, title, content) VALUES (new.id, new.title, new.content);
+					END`,
+					`CREATE TRIGGER documents_au AFTER UPDATE OF title, content ON documents WHEN substr(new.content, 1, 5) != 'zstd:' BEGIN
+						UPDATE documents_fts SET title = new.title, content = new.content WHERE rowid = new.id;
+					END`,
+				}
+				for _, stmt := range statements {
+					if _, err := db.Exec(stmt); err != nil {
+						return fmt.Errorf("migration 9 statement failed (%s): %w", stmt, err)
+					}
+				}
+				return nil
+			},
+		},
 	}
 
 	for _, m := range migrations {

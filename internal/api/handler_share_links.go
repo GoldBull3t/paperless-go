@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"crypto/rand"
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"paperless-go/internal/config"
+	"paperless-go/internal/crypto"
 	"paperless-go/internal/database"
 	"paperless-go/internal/models"
 )
@@ -377,19 +379,23 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var linkID, docID int
+	var linkID, docID, isVault int
 	var exp *time.Time
 	var fileFormat, title, origName string
 	var archName, mimeType *string
 
 	err := h.db.QueryRow(`
-		SELECT sl.id, sl.expiration, sl.file_format, d.id, d.title, d.original_filename, d.archive_filename, d.mime_type
+		SELECT sl.id, sl.expiration, sl.file_format, d.id, d.title, d.original_filename, d.archive_filename, d.mime_type, d.is_vault
 		FROM share_links sl
 		JOIN documents d ON sl.document_id = d.id
 		WHERE sl.slug = ? AND d.deleted_at IS NULL
-	`, slug).Scan(&linkID, &exp, &fileFormat, &docID, &title, &origName, &archName, &mimeType)
+	`, slug).Scan(&linkID, &exp, &fileFormat, &docID, &title, &origName, &archName, &mimeType, &isVault)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if isVault == 1 {
+		http.Error(w, "Shared document is protected by the secure vault.", http.StatusLocked)
 		return
 	}
 
@@ -466,15 +472,27 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 	isDownload := r.URL.Query().Get("download") == "true" || r.URL.Query().Get("download") == "1"
 	isRaw := r.URL.Query().Get("raw") == "true" || r.URL.Query().Get("raw") == "1"
 
-	// If explicit download or raw preview is requested, or not a browser HTML request, stream file directly
+	// If explicit download or raw preview is requested, or not a browser HTML request, stream file directly (decrypting if encrypted at rest)
 	if isDownload || isRaw || !isHtmlClient {
+		encKey := ""
+		if h.cfg != nil {
+			encKey = h.cfg.EncryptionKey
+		}
+		stream, err := crypto.OpenDecryptedStream(targetPath, encKey)
+		if err != nil {
+			http.Error(w, "Failed to read shared document", http.StatusInternalServerError)
+			return
+		}
+		defer stream.Close()
+
+		safeName := strings.NewReplacer(`"`, "_", "\r", "", "\n", "").Replace(filepath.Base(downloadName))
 		w.Header().Set("Content-Type", targetMime)
 		if isDownload {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, downloadName))
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 		} else {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, downloadName))
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, safeName))
 		}
-		http.ServeFile(w, r, targetPath)
+		_, _ = io.Copy(w, stream)
 		return
 	}
 
@@ -705,11 +723,20 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 // Share Link Bundles (/api/share_link_bundles/)
 
 func (h *ShareLinksHandler) ListBundles(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(`
+	user := GetUserFromContext(r.Context())
+	var whereClause string
+	var args []interface{}
+	if user != nil && !user.IsSuperuser {
+		whereClause = "WHERE (owner_id IS NULL OR owner_id = ?)"
+		args = append(args, user.ID)
+	}
+
+	rows, err := h.db.Query(fmt.Sprintf(`
 		SELECT id, slug, description, expiration, file_version, created, owner_id
 		FROM share_link_bundles
+		%s
 		ORDER BY created DESC
-	`)
+	`, whereClause), args...)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(models.PaginatedResponse{Count: 0, Results: []models.ShareLinkBundle{}})
@@ -781,6 +808,13 @@ func (h *ShareLinksHandler) GetBundle(w http.ResponseWriter, r *http.Request) {
 		v := int(owner.Int64)
 		b.Owner = &v
 	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser && b.Owner != nil && *b.Owner != user.ID {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to access this bundle."}`))
+		return
+	}
 	docRows, err := h.db.Query("SELECT document_id FROM share_link_bundle_items WHERE bundle_id = ?", b.ID)
 	if err == nil {
 		for docRows.Next() {
@@ -825,6 +859,21 @@ func (h *ShareLinksHandler) CreateBundle(w http.ResponseWriter, r *http.Request)
 	}
 
 	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser {
+		for _, docID := range input.DocumentIDs {
+			var docOwner sql.NullInt64
+			if err := h.db.QueryRow("SELECT owner_id FROM documents WHERE id = ? AND deleted_at IS NULL", docID).Scan(&docOwner); err != nil {
+				http.Error(w, `{"detail": "Invalid document ID."}`, http.StatusBadRequest)
+				return
+			}
+			if docOwner.Valid && int(docOwner.Int64) != user.ID {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"detail": "You do not have permission to share one or more selected documents."}`))
+				return
+			}
+		}
+	}
 	var ownerID *int
 	if user != nil {
 		ownerID = &user.ID
@@ -862,6 +911,18 @@ func (h *ShareLinksHandler) CreateBundle(w http.ResponseWriter, r *http.Request)
 
 func (h *ShareLinksHandler) DeleteBundle(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	var ownerID sql.NullInt64
+	if err := h.db.QueryRow("SELECT owner_id FROM share_link_bundles WHERE id = ?", id).Scan(&ownerID); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser && ownerID.Valid && int(ownerID.Int64) != user.ID {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to delete this bundle."}`))
+		return
+	}
 	_, _ = h.db.Exec("DELETE FROM share_link_bundles WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)
 }

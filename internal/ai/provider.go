@@ -1,4 +1,4 @@
-﻿package ai
+package ai
 
 import (
 	"bytes"
@@ -56,6 +56,10 @@ func NewProvider(cfg ProviderConfig) Provider {
 		}
 
 	case "gemini":
+		url := strings.TrimRight(cfg.BaseURL, "/")
+		if url == "" {
+			url = "https://generativelanguage.googleapis.com/v1beta"
+		}
 		model := cfg.Model
 		if model == "" {
 			model = "gemini-1.5-flash"
@@ -66,6 +70,7 @@ func NewProvider(cfg ProviderConfig) Provider {
 		}
 		return &GeminiProvider{
 			client:         client,
+			baseURL:        url,
 			apiKey:         cfg.APIKey,
 			model:          model,
 			embeddingModel: embModel,
@@ -338,6 +343,7 @@ func (p *OpenAIProvider) Embed(ctx context.Context, texts []string) ([][]float32
 // ---------------------------------------------------------------------
 type GeminiProvider struct {
 	client         *http.Client
+	baseURL        string
 	apiKey         string
 	model          string
 	embeddingModel string
@@ -376,7 +382,11 @@ func (p *GeminiProvider) Chat(ctx context.Context, systemPrompt string, messages
 	}
 
 	bodyBytes, _ := json.Marshal(reqBody)
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", p.model, p.apiKey)
+	base := p.baseURL
+	if base == "" {
+		base = "https://generativelanguage.googleapis.com/v1beta"
+	}
+	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", base, p.model, p.apiKey)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", err
@@ -422,7 +432,11 @@ func (p *GeminiProvider) Embed(ctx context.Context, texts []string) ([][]float32
 			},
 		}
 		bodyBytes, _ := json.Marshal(reqBody)
-		url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:embedContent?key=%s", p.embeddingModel, p.apiKey)
+		base := p.baseURL
+		if base == "" {
+			base = "https://generativelanguage.googleapis.com/v1beta"
+		}
+		url := fmt.Sprintf("%s/models/%s:embedContent?key=%s", base, p.embeddingModel, p.apiKey)
 		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
 		if err != nil {
 			return nil, err

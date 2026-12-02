@@ -48,6 +48,27 @@ func NewConsumer(db *database.DB, cfg *config.Config) *Consumer {
 		clf:      classifier.NewClassifier(db),
 		wfEngine: workflow.NewEngine(db),
 	}
+	c.wfEngine.SetPasswordRemover(func(docID int, password string) error {
+		var origName, mimeType string
+		if err := db.QueryRow("SELECT original_filename, mime_type FROM documents WHERE id = ?", docID).Scan(&origName, &mimeType); err != nil {
+			return err
+		}
+		if !strings.Contains(mimeType, "pdf") && !strings.HasSuffix(strings.ToLower(origName), ".pdf") {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(origName))
+		if ext == "" {
+			ext = ".pdf"
+		}
+		origPath := filepath.Join(cfg.MediaDir, "documents", "originals", fmt.Sprintf("%07d%s", docID, ext))
+		if err := NewPDFProcessor().DecryptPDF(origPath, origPath, password); err != nil {
+			return err
+		}
+		if newSum, err := CalculateChecksum(origPath); err == nil {
+			_, _ = db.Exec("UPDATE documents SET checksum = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newSum, docID)
+		}
+		return nil
+	})
 
 	if cfg != nil {
 		barcodeCfg := barcode.Config{
@@ -388,7 +409,7 @@ func (c *Consumer) ConsumeFileWithContext(ctx context.Context, srcPath, original
 
 	var writeErr error
 	if c.cfg.EncryptionAtRest {
-		writeErr = crypto.EncryptFile(srcPath, destPath, c.cfg.EncryptionKey)
+		writeErr = crypto.EncryptFileStream(srcPath, destPath, c.cfg.EncryptionKey)
 	} else {
 		writeErr = crypto.AtomicCopy(srcPath, destPath)
 	}

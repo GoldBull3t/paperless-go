@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"paperless-go/internal/compress"
 	"paperless-go/internal/database"
+	"paperless-go/internal/mail"
 	"paperless-go/internal/models"
 )
 
@@ -46,11 +50,17 @@ const (
 )
 
 type Engine struct {
-	db *database.DB
+	db              *database.DB
+	passwordRemover func(docID int, password string) error
 }
 
 func NewEngine(db *database.DB) *Engine {
 	return &Engine{db: db}
+}
+
+// SetPasswordRemover registers a callback to remove PDF passwords during ActionPasswordRemoval.
+func (e *Engine) SetPasswordRemover(fn func(docID int, password string) error) {
+	e.passwordRemover = fn
 }
 
 // ExecuteWorkflows runs all enabled workflows matching the document, trigger type, and source
@@ -389,52 +399,108 @@ func (e *Engine) applyActions(doc *models.Document, actions []map[string]interfa
 			if emailConfig, ok := action["email"].(map[string]interface{}); ok {
 				to, _ := emailConfig["to"].(string)
 				subject, _ := emailConfig["subject"].(string)
+				body, _ := emailConfig["body"].(string)
 				if subject == "" {
 					subject = "Document: " + doc.Title
 				}
-				log.Printf("[Workflow] Email action triggered: to=%s, subject=%s, docID=%d", to, subject, doc.ID)
+				if body == "" {
+					body = fmt.Sprintf("Document #%d: %s", doc.ID, doc.Title)
+				}
+				smtpHost := os.Getenv("PAPERLESS_SMTP_HOST")
+				status := "FAILURE"
+				errMsg := "SMTP not configured (PAPERLESS_SMTP_HOST)"
+				if smtpHost != "" && strings.TrimSpace(to) != "" {
+					smtpPort := 587
+					if p, err := strconv.Atoi(os.Getenv("PAPERLESS_SMTP_PORT")); err == nil && p > 0 {
+						smtpPort = p
+					}
+					var rcpts []string
+					for _, r := range strings.Split(to, ",") {
+						if t := strings.TrimSpace(r); t != "" {
+							rcpts = append(rcpts, t)
+						}
+					}
+					sendErr := mail.SendEmail(mail.SMTPConfig{
+						Host:     smtpHost,
+						Port:     smtpPort,
+						Username: os.Getenv("PAPERLESS_SMTP_USER"),
+						Password: os.Getenv("PAPERLESS_SMTP_PASSWORD"),
+						From:     os.Getenv("PAPERLESS_SMTP_FROM"),
+						UseTLS:   os.Getenv("PAPERLESS_SMTP_TLS") != "false",
+					}, rcpts, subject, body, nil)
+					if sendErr == nil {
+						status = "SUCCESS"
+						errMsg = ""
+						appliedChanges["email_sent"] = map[string]string{"to": to, "subject": subject}
+					} else {
+						errMsg = sendErr.Error()
+						log.Printf("[ERROR] [Workflow] Failed sending email for doc %d: %v", doc.ID, sendErr)
+					}
+				} else {
+					log.Printf("[WARN] [Workflow] Email action skipped for doc %d: %s", doc.ID, errMsg)
+				}
 				if _, err := e.db.Exec(`
 					INSERT INTO processed_mail (account_id, folder, uid, subject, status, error, received, processed)
-					VALUES (1, 'SENT', ?, ?, 'SUCCESS', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-				`, fmt.Sprintf("doc-%d", doc.ID), subject); err != nil {
+					VALUES (NULL, 'SENT', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+				`, fmt.Sprintf("doc-%d", doc.ID), subject, status, errMsg); err != nil {
 					log.Printf("[ERROR] [Workflow] Failed recording email action for doc %d: %v", doc.ID, err)
 				}
-				appliedChanges["email_sent"] = map[string]string{"to": to, "subject": subject}
 			}
 
 		case ActionPasswordRemoval:
-			log.Printf("[Workflow] Password removal action triggered for docID=%d", doc.ID)
-			appliedChanges["password_removal"] = true
+			pwd, _ := action["password"].(string)
+			if pwd == "" {
+				pwd, _ = action["pdf_password"].(string)
+			}
+			if e.passwordRemover != nil && doc.ID > 0 {
+				if err := e.passwordRemover(doc.ID, pwd); err != nil {
+					log.Printf("[WARN] [Workflow] Password removal failed for docID=%d: %v", doc.ID, err)
+				} else {
+					appliedChanges["password_removed"] = true
+				}
+			} else {
+				log.Printf("[WARN] [Workflow] Password removal handler unavailable for docID=%d", doc.ID)
+			}
 
 		case ActionWebhook:
 			if hookUrl, ok := action["webhook_url"].(string); ok && hookUrl != "" {
+				parsed, parseErr := url.Parse(strings.TrimSpace(hookUrl))
+				if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+					log.Printf("[WARN] [Workflow] Blocked invalid webhook URL %q", hookUrl)
+					continue
+				}
+				hostLower := strings.ToLower(parsed.Hostname())
+				if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
+					log.Printf("[WARN] [Workflow] Blocked metadata SSRF webhook URL %q", hookUrl)
+					continue
+				}
 				appliedChanges["webhook_called"] = hookUrl
-				go func(url string, d *models.Document) {
+				go func(targetURL string, d *models.Document) {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
 
 					payload, err := json.Marshal(d)
 					if err != nil {
-						log.Printf("[ERROR] [Workflow] Failed marshaling document for webhook %s: %v", url, err)
+						log.Printf("[ERROR] [Workflow] Failed marshaling document for webhook %s: %v", targetURL, err)
 						return
 					}
-					req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
+					req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(payload))
 					if err != nil {
-						log.Printf("[ERROR] [Workflow] Failed creating webhook request for %s: %v", url, err)
+						log.Printf("[ERROR] [Workflow] Failed creating webhook request for %s: %v", targetURL, err)
 						return
 					}
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("User-Agent", "paperless-go-workflow/1.0")
 
-					client := &http.Client{}
+					client := &http.Client{Timeout: 10 * time.Second}
 					resp, err := client.Do(req)
 					if err != nil {
-						log.Printf("[WARN] [Workflow] Webhook request to %s failed: %v", url, err)
+						log.Printf("[WARN] [Workflow] Webhook request to %s failed: %v", targetURL, err)
 						return
 					}
 					defer resp.Body.Close()
 					if resp.StatusCode >= 400 {
-						log.Printf("[WARN] [Workflow] Webhook to %s returned HTTP status %d", url, resp.StatusCode)
+						log.Printf("[WARN] [Workflow] Webhook to %s returned HTTP status %d", targetURL, resp.StatusCode)
 					}
 				}(hookUrl, doc)
 			}

@@ -94,8 +94,8 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 		}
 
 		path := r.URL.Path
-		// Public auth & webhook endpoints are exempt
-		if path == "/accounts/login/" || path == "/accounts/logout/" || path == "/api/token/" || strings.HasPrefix(path, "/share/") || strings.HasPrefix(path, "/ws/") {
+		// Public auth & share endpoints are exempt (including /{lang}/ prefixed routes)
+		if isCSRFExemptPath(path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -114,6 +114,23 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isCSRFExemptPath(path string) bool {
+	if path == "/accounts/login/" || path == "/accounts/logout/" || path == "/api/token/" || path == "/api/ingest/webhook" || path == "/api/ingest/webhook/" {
+		return true
+	}
+	if strings.HasPrefix(path, "/share/") || strings.HasPrefix(path, "/ws/") {
+		return true
+	}
+	// Support /{lang}/api/token/, /{lang}/share/..., /{lang}/ws/... (e.g. /en-US/...)
+	if len(path) > 7 && path[0] == '/' && path[3] == '-' && path[6] == '/' {
+		sub := path[6:]
+		if sub == "/api/token/" || sub == "/api/ingest/webhook" || sub == "/api/ingest/webhook/" || strings.HasPrefix(sub, "/share/") || strings.HasPrefix(sub, "/ws/") {
+			return true
+		}
+	}
+	return false
 }
 
 func RequireAuth(next http.Handler) http.Handler {
@@ -136,4 +153,17 @@ func GetUserFromContext(ctx context.Context) *models.User {
 		}
 	}
 	return nil
+}
+
+// requireSuperuser writes a 403 Forbidden response and returns false if an authenticated caller is not a superuser.
+// (Unauthenticated requests are already blocked by RequireAuth on all API routes.)
+func requireSuperuser(w http.ResponseWriter, r *http.Request) bool {
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return false
+	}
+	return true
 }

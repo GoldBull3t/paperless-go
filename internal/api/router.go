@@ -118,6 +118,9 @@ func NewRouter(
 	vaultMgr := vault.NewVaultManager(db, cfg.MediaDir)
 	docsH.SetVaultManager(vaultMgr)
 	vaultH := NewVaultHandler(vaultMgr, cfg.MediaDir)
+	if wsHub != nil {
+		wsHub.SetDB(db)
+	}
 
 	// API subrouter
 	apiRouter := func(r chi.Router) {
@@ -417,27 +420,40 @@ func NewRouter(
 	// Mount API also under /{lang}/api/ for Angular base href compatibility
 	r.Route("/{lang:[a-z]{2}-[A-Z]{2}}/api", apiRouter)
 
+	requireWebLogin := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if GetUserFromContext(r.Context()) == nil {
+				http.Redirect(w, r, "/accounts/login/?next="+r.URL.RequestURI(), http.StatusFound)
+				return
+			}
+			next(w, r)
+		}
+	}
+
 	// Network Scanner Web Portal (UI Feature)
-	r.Get("/scan", scanH.ScanPage)
-	r.Get("/scan/", scanH.ScanPage)
-	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/scan", scanH.ScanPage)
-	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/scan/", scanH.ScanPage)
+	r.Get("/scan", requireWebLogin(scanH.ScanPage))
+	r.Get("/scan/", requireWebLogin(scanH.ScanPage))
+	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/scan", requireWebLogin(scanH.ScanPage))
+	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/scan/", requireWebLogin(scanH.ScanPage))
 
 	// Cryptographic Vault Web Portal (UI Feature)
-	r.Get("/vault", vaultH.VaultPage)
-	r.Get("/vault/", vaultH.VaultPage)
-	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/vault", vaultH.VaultPage)
-	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/vault/", vaultH.VaultPage)
+	r.Get("/vault", requireWebLogin(vaultH.VaultPage))
+	r.Get("/vault/", requireWebLogin(vaultH.VaultPage))
+	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/vault", requireWebLogin(vaultH.VaultPage))
+	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/vault/", requireWebLogin(vaultH.VaultPage))
 
 	// Public share links (Feature #3)
 	r.Get("/share/{slug}", shareLinksH.PublicAccess)
 	r.Get("/{lang:[a-z]{2}-[A-Z]{2}}/share/{slug}", shareLinksH.PublicAccess)
 
-	// WebSocket routes
-	r.HandleFunc("/ws/status/", wsHub.HandleWS)
-	r.HandleFunc("/ws/", wsHub.HandleWS)
-	r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/ws/status/", wsHub.HandleWS)
-	r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/ws/", wsHub.HandleWS)
+	// WebSocket routes (authenticated)
+	r.Group(func(r chi.Router) {
+		r.Use(RequireAuth)
+		r.HandleFunc("/ws/status/", wsHub.HandleWS)
+		r.HandleFunc("/ws/", wsHub.HandleWS)
+		r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/ws/status/", wsHub.HandleWS)
+		r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/ws/", wsHub.HandleWS)
+	})
 
 	// Live Prometheus Metrics (/metrics)
 	r.Get("/metrics", systemH.PrometheusMetrics)
@@ -519,7 +535,7 @@ func NewRouter(
 		}
 
 		targetLang := cfg.DefaultLanguage
-		if cookie, err := r.Cookie("django_language"); err == nil && cookie.Value != "" {
+		if cookie, err := r.Cookie("django_language"); err == nil && isValidLangCode(cookie.Value) {
 			targetLang = cookie.Value
 		} else {
 			accept := r.Header.Get("Accept-Language")
@@ -619,4 +635,12 @@ func NewRouter(
 	})
 
 	return r
+}
+
+func isValidLangCode(s string) bool {
+	if len(s) != 5 || s[2] != '-' {
+		return false
+	}
+	return s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z' &&
+		s[3] >= 'A' && s[3] <= 'Z' && s[4] >= 'A' && s[4] <= 'Z'
 }

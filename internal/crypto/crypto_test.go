@@ -151,3 +151,39 @@ func TestEncryptDecryptString(t *testing.T) {
 	}
 }
 
+func TestStreamingEncryptionV2(t *testing.T) {
+	tmpDir := t.TempDir()
+	src := filepath.Join(tmpDir, "large.bin")
+	enc := filepath.Join(tmpDir, "large.bin.enc")
+
+	// 150 KB (> 2 chunks of 64 KB)
+	data := bytes.Repeat([]byte("PAPERLESS-STREAM-V2-CHUNK-DATA-"), 5000)
+	if err := os.WriteFile(src, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	secret := "streaming-secret-key-2026"
+	if err := EncryptFileStream(src, enc, secret); err != nil {
+		t.Fatalf("EncryptFileStream failed: %v", err)
+	}
+
+	isEnc, err := IsEncryptedFile(enc)
+	if err != nil || !isEnc {
+		t.Fatalf("expected IsEncryptedFile=true for v2, got %v (err=%v)", isEnc, err)
+	}
+
+	stream, err := OpenDecryptedStream(enc, secret)
+	if err != nil {
+		t.Fatalf("OpenDecryptedStream v2 failed: %v", err)
+	}
+	defer stream.Close()
+
+	var out bytes.Buffer
+	if _, err := out.ReadFrom(stream); err != nil {
+		t.Fatalf("reading decrypted v2 stream failed: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("v2 decrypted mismatch: got %d bytes, want %d bytes", out.Len(), len(data))
+	}
+}
+

@@ -37,6 +37,11 @@ func (h *TasksHandler) List(w http.ResponseWriter, r *http.Request) {
 	var conditions []string
 	var args []interface{}
 
+	if taskID := strings.TrimSpace(q.Get("task_id")); taskID != "" {
+		conditions = append(conditions, "task_id = ?")
+		args = append(args, taskID)
+	}
+
 	if ack := q.Get("acknowledged"); ack != "" {
 		if ack == "false" || ack == "0" {
 			conditions = append(conditions, "acknowledged = 0")

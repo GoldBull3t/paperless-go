@@ -10,7 +10,40 @@ import (
 	"strings"
 
 	"paperless-go/internal/consumer"
+	"paperless-go/internal/models"
 )
+
+func (h *DocumentsHandler) hasLockedVaultDoc(docIDs []int) bool {
+	if h.vm == nil || h.vm.IsUnlocked() {
+		return false
+	}
+	for _, id := range docIDs {
+		var isVault int
+		if err := h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault); err == nil && isVault == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// validatePDFDocsAccess checks ownership and vault lock status for all target documents.
+func (h *DocumentsHandler) validatePDFDocsAccess(w http.ResponseWriter, r *http.Request, docIDs []int) (*models.User, bool) {
+	user := GetUserFromContext(r.Context())
+	allowedDocs := h.filterAllowedDocuments(docIDs, user)
+	if len(allowedDocs) != len(docIDs) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return nil, false
+	}
+	if h.hasLockedVaultDoc(allowedDocs) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusLocked)
+		_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))
+		return nil, false
+	}
+	return user, true
+}
 
 // Rotate (/api/documents/rotate/)
 func (h *DocumentsHandler) Rotate(w http.ResponseWriter, r *http.Request) {
@@ -22,14 +55,16 @@ func (h *DocumentsHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 	if input.Degrees == 0 {
 		input.Degrees = 90
 	}
-	user := GetUserFromContext(r.Context())
+	user, ok := h.validatePDFDocsAccess(w, r, input.Documents)
+	if !ok {
+		return
+	}
 	var uID *int
 	if user != nil {
 		uID = &user.ID
 	}
 	pdfProc := consumer.NewPDFProcessor()
-	allowedDocs := h.filterAllowedDocuments(input.Documents, user)
-	for _, id := range allowedDocs {
+	for _, id := range input.Documents {
 		h.logHistory(id, "rotate", map[string]interface{}{"rotation": input.Degrees}, uID)
 		filePath, mimeType, err := h.getOriginalFilePath(id)
 		if err == nil {
@@ -59,7 +94,10 @@ func (h *DocumentsHandler) Merge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "At least 2 documents required to merge", http.StatusBadRequest)
 		return
 	}
-	user := GetUserFromContext(r.Context())
+	user, ok := h.validatePDFDocsAccess(w, r, input.Documents)
+	if !ok {
+		return
+	}
 	var uID *int
 	if user != nil {
 		uID = &user.ID
@@ -125,7 +163,15 @@ func (h *DocumentsHandler) MergeAsVersions(w http.ResponseWriter, r *http.Reques
 	if input.RootDocumentID <= 0 && len(input.Documents) > 0 {
 		input.RootDocumentID = input.Documents[0]
 	}
-	user := GetUserFromContext(r.Context())
+	toCheck := make([]int, 0, len(input.Documents)+1)
+	if input.RootDocumentID > 0 {
+		toCheck = append(toCheck, input.RootDocumentID)
+	}
+	toCheck = append(toCheck, input.Documents...)
+	user, ok := h.validatePDFDocsAccess(w, r, toCheck)
+	if !ok {
+		return
+	}
 	var uID *int
 	if user != nil {
 		uID = &user.ID
@@ -149,7 +195,10 @@ func (h *DocumentsHandler) EditPDF(w http.ResponseWriter, r *http.Request) {
 		Operations []map[string]interface{} `json:"operations"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&input)
-	user := GetUserFromContext(r.Context())
+	user, ok := h.validatePDFDocsAccess(w, r, input.Documents)
+	if !ok {
+		return
+	}
 	var uID *int
 	if user != nil {
 		uID = &user.ID
@@ -202,7 +251,10 @@ func (h *DocumentsHandler) RemovePassword(w http.ResponseWriter, r *http.Request
 		Password  string `json:"password"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&input)
-	user := GetUserFromContext(r.Context())
+	user, ok := h.validatePDFDocsAccess(w, r, input.Documents)
+	if !ok {
+		return
+	}
 	var uID *int
 	if user != nil {
 		uID = &user.ID
@@ -227,4 +279,3 @@ func (h *DocumentsHandler) RemovePassword(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"result": "OK"}`))
 }
-

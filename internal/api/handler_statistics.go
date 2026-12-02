@@ -3,10 +3,13 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"runtime"
+	"strings"
 
+	"paperless-go/internal/compress"
 	"paperless-go/internal/database"
 	"paperless-go/internal/models"
 )
@@ -25,13 +28,21 @@ func (h *StatisticsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	var inboxTagID sql.NullInt64
 	var maxASN sql.NullInt64
 
-	_ = h.db.QueryRow("SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL").Scan(&totalDocs)
+	user := GetUserFromContext(r.Context())
+	docScope := "deleted_at IS NULL"
+	var docArgs []interface{}
+	if user != nil && !user.IsSuperuser {
+		docScope += " AND (owner_id IS NULL OR owner_id = ?)"
+		docArgs = append(docArgs, user.ID)
+	}
+
+	_ = h.db.QueryRow("SELECT COUNT(*) FROM documents WHERE "+docScope, docArgs...).Scan(&totalDocs)
 	_ = h.db.QueryRow("SELECT id FROM tags WHERE is_inbox_tag = 1 LIMIT 1").Scan(&inboxTagID)
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM tags").Scan(&tagCount)
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM correspondents").Scan(&corrCount)
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM document_types").Scan(&docTypeCount)
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM storage_paths").Scan(&storPathCount)
-	_ = h.db.QueryRow("SELECT MAX(archive_serial_number) FROM documents WHERE deleted_at IS NULL").Scan(&maxASN)
+	_ = h.db.QueryRow("SELECT MAX(archive_serial_number) FROM documents WHERE "+docScope, docArgs...).Scan(&maxASN)
 
 	var inboxTags []int
 	var singleInboxTag *int
@@ -40,22 +51,39 @@ func (h *StatisticsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		tagID := int(inboxTagID.Int64)
 		singleInboxTag = &tagID
 		inboxTags = append(inboxTags, tagID)
-		_ = h.db.QueryRow(`
+		inboxArgs := append([]interface{}{tagID}, docArgs...)
+		inboxWhere := "dt.tag_id = ? AND d.deleted_at IS NULL"
+		if user != nil && !user.IsSuperuser {
+			inboxWhere += " AND (d.owner_id IS NULL OR d.owner_id = ?)"
+		}
+		_ = h.db.QueryRow(fmt.Sprintf(`
 			SELECT COUNT(DISTINCT d.id)
 			FROM documents d
 			JOIN document_tags dt ON dt.document_id = d.id
-			WHERE dt.tag_id = ? AND d.deleted_at IS NULL
-		`, tagID).Scan(&inboxDocs)
+			WHERE %s
+		`, inboxWhere), inboxArgs...).Scan(&inboxDocs)
 		inboxDocsPtr = &inboxDocs
 	}
 	if inboxTags == nil {
 		inboxTags = []int{}
 	}
 
-	_ = h.db.QueryRow("SELECT COALESCE(SUM(LENGTH(content)), 0) FROM documents WHERE deleted_at IS NULL").Scan(&charCount)
+	if cRows, err := h.db.Query("SELECT content FROM documents WHERE "+docScope, docArgs...); err == nil {
+		defer cRows.Close()
+		for cRows.Next() {
+			var raw string
+			if err := cRows.Scan(&raw); err == nil {
+				if strings.HasPrefix(raw, compress.Prefix) {
+					charCount += len([]rune(compress.DecompressText(raw)))
+				} else {
+					charCount += len([]rune(raw))
+				}
+			}
+		}
+	}
 
 	var fileTypeCounts []models.DocumentFileTypeCountItem
-	rows, err := h.db.Query("SELECT mime_type, COUNT(*) FROM documents WHERE deleted_at IS NULL GROUP BY mime_type")
+	rows, err := h.db.Query("SELECT mime_type, COUNT(*) FROM documents WHERE "+docScope+" GROUP BY mime_type", docArgs...)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -97,21 +125,32 @@ func (h *StatisticsHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *StatisticsHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
+	totalDisk, availDisk := getDiskUsage(".")
+	latestMigration := "0009_fts_zstd_trigger_guard"
+	_ = h.db.QueryRow("SELECT name FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&latestMigration)
+
+	dbStatus := "OK"
+	var dbErr interface{}
+	if err := h.db.Ping(); err != nil {
+		dbStatus = "ERROR"
+		dbErr = err.Error()
+	}
+
 	resp := map[string]interface{}{
 		"pngx_version": "3.3.2",
 		"server_os":    runtime.GOOS,
 		"install_type": "bare-metal",
 		"storage": map[string]interface{}{
-			"total":     int64(1000000000000),
-			"available": int64(500000000000),
+			"total":     totalDisk,
+			"available": availDisk,
 		},
 		"database": map[string]interface{}{
 			"type":   "sqlite",
 			"url":    "paperless.db",
-			"status": "OK",
-			"error":  nil,
+			"status": dbStatus,
+			"error":  dbErr,
 			"migration_status": map[string]interface{}{
-				"latest_migration":     "paperless_mail.0025",
+				"latest_migration":     latestMigration,
 				"unapplied_migrations": []string{},
 			},
 		},

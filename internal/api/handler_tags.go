@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"database/sql"
@@ -25,18 +25,21 @@ func (h *TagsHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	var whereClause string
 	var args []interface{}
+	docCountSubquery := "(SELECT COUNT(*) FROM document_tags dt JOIN documents d ON dt.document_id = d.id WHERE dt.tag_id = t.id AND d.deleted_at IS NULL)"
 	if user != nil && !user.IsSuperuser {
+		docCountSubquery = "(SELECT COUNT(*) FROM document_tags dt JOIN documents d ON dt.document_id = d.id WHERE dt.tag_id = t.id AND d.deleted_at IS NULL AND (d.owner_id IS NULL OR d.owner_id = ?))"
+		args = append(args, user.ID)
 		whereClause = "WHERE (t.owner_id IS NULL OR t.owner_id = ?)"
 		args = append(args, user.ID)
 	}
 
 	query := fmt.Sprintf(`
 		SELECT t.id, t.slug, t.name, t.color, t.text_color, t.match, t.matching_algorithm, t.is_insensitive, t.is_inbox_tag, t.owner_id,
-		       (SELECT COUNT(*) FROM document_tags dt WHERE dt.tag_id = t.id) as doc_count
+		       %s as doc_count
 		FROM tags t
 		%s
 		ORDER BY t.name COLLATE NOCASE ASC
-	`, whereClause)
+	`, docCountSubquery, whereClause)
 
 	rows, err := h.db.Query(query, args...)
 	if err != nil {

@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"bytes"
@@ -458,13 +458,13 @@ func TestDocumentOperationsEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 OK from RemovePassword, got %d: %s", wPw.Code, wPw.Body.String())
 	}
 
-	// 5. Email Documents
+	// 5. Email Documents (returns 501 Not Implemented when SMTP is not configured)
 	emailReq := httptest.NewRequest("POST", "/api/documents/email/", bytes.NewBufferString(`{"documents": [1], "addresses": "test@example.com", "subject": "Test Subj", "message": "Body"}`))
 	emailReq.Header.Set("Content-Type", "application/json")
 	wEmail := httptest.NewRecorder()
 	docsH.EmailDocuments(wEmail, emailReq)
-	if wEmail.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK from EmailDocuments, got %d: %s", wEmail.Code, wEmail.Body.String())
+	if wEmail.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 Not Implemented from EmailDocuments when SMTP unconfigured, got %d: %s", wEmail.Code, wEmail.Body.String())
 	}
 
 	// 6. Merge

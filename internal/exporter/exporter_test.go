@@ -125,5 +125,22 @@ func TestImportWithDryRun(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM tags WHERE name = 'Finance'").Scan(&tagCount); err != nil || tagCount != 1 {
 		t.Fatalf("expected 1 tag 'Finance' in DB, got %d", tagCount)
 	}
+
+	// 3. Export & SanityCheck
+	outDir := filepath.Join(tmpDir, "reexport")
+	if err := Export(db, cfg, outDir); err != nil {
+		t.Fatalf("Export failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "manifest.json")); err != nil {
+		t.Fatalf("expected manifest.json in export dir: %v", err)
+	}
+
+	issues, err := SanityCheck(db, cfg)
+	if err != nil {
+		t.Fatalf("SanityCheck failed: %v", err)
+	}
+	if len(issues) != 0 {
+		t.Errorf("expected 0 sanity issues, got %v", issues)
+	}
 }
 

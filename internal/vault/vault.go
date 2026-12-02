@@ -34,6 +34,7 @@ type VaultManager struct {
 	mediaDir        string
 	isUnlocked      bool
 	unlockedUntil   time.Time
+	unlockedUserID  int
 	autoLockMinutes int
 	keyVersion      int
 	vmek            []byte // in-memory unsealed Vault Master Encryption Key (zeroized on lock)
@@ -66,6 +67,18 @@ func (v *VaultManager) SetMediaDir(mediaDir string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.mediaDir = mediaDir
+}
+
+// CanAccessDocument verifies whether a document exists and whether the user is permitted to modify its vault state.
+func (v *VaultManager) CanAccessDocument(docID, userID int, isSuperuser bool) (exists bool, allowed bool) {
+	var ownerID sql.NullInt64
+	if err := v.db.QueryRow("SELECT owner_id FROM documents WHERE id = ?", docID).Scan(&ownerID); err != nil {
+		return false, false
+	}
+	if isSuperuser || !ownerID.Valid || int(ownerID.Int64) == userID {
+		return true, true
+	}
+	return true, false
 }
 
 // deriveKeys implements Argon2id key derivation with HKDF domain separation.
@@ -325,6 +338,27 @@ func (v *VaultManager) Unlock(masterPassword string) (bool, int, error) {
 	return true, remSec, nil
 }
 
+// UnlockForUser unlocks the vault and scopes the unlocked session to a specific user ID.
+func (v *VaultManager) UnlockForUser(masterPassword string, userID int) (bool, int, error) {
+	ok, remSec, err := v.Unlock(masterPassword)
+	if ok && err == nil {
+		v.mu.Lock()
+		v.unlockedUserID = userID
+		v.mu.Unlock()
+	}
+	return ok, remSec, err
+}
+
+// IsUnlockedForUser returns true only if the vault is unlocked and scoped to this user (or unscoped in unit tests).
+func (v *VaultManager) IsUnlockedForUser(userID int) bool {
+	if !v.IsUnlocked() {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.unlockedUserID == 0 || v.unlockedUserID == userID
+}
+
 // Lock immediately locks the secure vault and securely zeroes out unsealed key material in memory.
 func (v *VaultManager) Lock() {
 	v.mu.Lock()
@@ -339,6 +373,7 @@ func (v *VaultManager) lockLocked() {
 	}
 	v.isUnlocked = false
 	v.unlockedUntil = time.Time{}
+	v.unlockedUserID = 0
 }
 
 // IsUnlocked returns whether the vault is currently accessible and auto-locks on expiration.

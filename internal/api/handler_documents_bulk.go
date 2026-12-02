@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"paperless-go/internal/compress"
 	"paperless-go/internal/consumer"
+	"paperless-go/internal/crypto"
 	"paperless-go/internal/models"
 	"paperless-go/internal/workflow"
 )
@@ -39,11 +39,22 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 	defer zw.Close()
 
 	for _, id := range allowedDocs {
+		var isVault int
+		_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
+		if isVault == 1 && h.vm != nil && !h.vm.IsUnlocked() {
+			continue
+		}
+
 		filePath, _, err := h.getBestFilePath(id, input.Content == "originals")
 		if err != nil {
 			continue
 		}
-		file, err := os.Open(filePath)
+		var stream io.ReadCloser
+		if isVault == 1 && h.vm != nil {
+			stream, err = h.vm.OpenDecryptedStream(filePath)
+		} else {
+			stream, err = crypto.OpenDecryptedStream(filePath, h.cfg.EncryptionKey)
+		}
 		if err != nil {
 			continue
 		}
@@ -85,9 +96,9 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 		}
 		fw, err := zw.Create(entryName)
 		if err == nil {
-			_, _ = io.Copy(fw, file)
+			_, _ = io.Copy(fw, stream)
 		}
-		file.Close()
+		_ = stream.Close()
 	}
 }
 

@@ -108,6 +108,79 @@ func (h *UsersHandler) getGroupPermissions(groupID int) []string {
 	return perms
 }
 
+func (h *UsersHandler) batchLoadUserAccess(users []models.User) {
+	if len(users) == 0 {
+		return
+	}
+	idxByID := make(map[int]int, len(users))
+	placeholders := make([]string, len(users))
+	args := make([]interface{}, len(users))
+	for i := range users {
+		idxByID[users[i].ID] = i
+		placeholders[i] = "?"
+		args[i] = users[i].ID
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	groupIDSet := make(map[int]bool)
+	if rows, err := h.db.Query(fmt.Sprintf("SELECT user_id, group_id FROM user_groups WHERE user_id IN (%s)", inClause), args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var uid, gid int
+			if err := rows.Scan(&uid, &gid); err == nil {
+				if idx, ok := idxByID[uid]; ok {
+					users[idx].Groups = append(users[idx].Groups, gid)
+					groupIDSet[gid] = true
+				}
+			}
+		}
+	}
+
+	if rows, err := h.db.Query(fmt.Sprintf("SELECT user_id, permission FROM user_permissions WHERE user_id IN (%s)", inClause), args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var uid int
+			var perm string
+			if err := rows.Scan(&uid, &perm); err == nil {
+				if idx, ok := idxByID[uid]; ok {
+					users[idx].UserPermissions = append(users[idx].UserPermissions, perm)
+				}
+			}
+		}
+	}
+
+	if len(groupIDSet) > 0 {
+		gPlaceholders := make([]string, 0, len(groupIDSet))
+		gArgs := make([]interface{}, 0, len(groupIDSet))
+		for gid := range groupIDSet {
+			gPlaceholders = append(gPlaceholders, "?")
+			gArgs = append(gArgs, gid)
+		}
+		groupPerms := make(map[int][]string)
+		if rows, err := h.db.Query(fmt.Sprintf("SELECT group_id, permission FROM group_permissions WHERE group_id IN (%s)", strings.Join(gPlaceholders, ",")), gArgs...); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var gid int
+				var perm string
+				if err := rows.Scan(&gid, &perm); err == nil {
+					groupPerms[gid] = append(groupPerms[gid], perm)
+				}
+			}
+		}
+		for i := range users {
+			seen := make(map[string]bool)
+			for _, gid := range users[i].Groups {
+				for _, p := range groupPerms[gid] {
+					if !seen[p] {
+						seen[p] = true
+						users[i].InheritedPermissions = append(users[i].InheritedPermissions, p)
+					}
+				}
+			}
+		}
+	}
+}
+
 func (h *UsersHandler) fetchUser(userID int) (*models.User, error) {
 	var u models.User
 	err := h.db.QueryRow(`
@@ -140,9 +213,9 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var u models.User
 		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.FirstName, &u.LastName, &u.IsSuperuser, &u.IsStaff, &u.IsActive, &u.DateJoined, &u.IsMfaEnabled); err == nil {
-			u.Groups = h.getUserGroups(u.ID)
-			u.UserPermissions = h.getUserPermissions(u.ID)
-			u.InheritedPermissions = h.getInheritedPermissions(u.Groups)
+			u.Groups = []int{}
+			u.UserPermissions = []string{}
+			u.InheritedPermissions = []string{}
 			results = append(results, u)
 			allIDs = append(allIDs, u.ID)
 		}
@@ -151,6 +224,9 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	rows.Close()
+
+	h.batchLoadUserAccess(results)
 
 	if results == nil {
 		results = []models.User{}
@@ -177,6 +253,9 @@ func (h *UsersHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input struct {
 		Username        string   `json:"username"`
 		Password        string   `json:"password"`
@@ -232,6 +311,9 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	existing, err := h.fetchUser(id)
 	if err != nil {
@@ -305,6 +387,9 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 
 	// Check if this is the last superuser
@@ -394,6 +479,9 @@ func (h *UsersHandler) GetGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input struct {
 		Name        string   `json:"name"`
 		Permissions []string `json:"permissions"`
@@ -433,6 +521,9 @@ func (h *UsersHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	var exists int
 	if err := h.db.QueryRow("SELECT id FROM groups WHERE id = ?", id).Scan(&exists); err != nil {
@@ -468,6 +559,9 @@ func (h *UsersHandler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	var exists int
 	if err := h.db.QueryRow("SELECT id FROM groups WHERE id = ?", id).Scan(&exists); err != nil {
@@ -497,6 +591,9 @@ func (h *UsersHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 // DeactivateUserTotp allows administrators to deactivate TOTP MFA for a user
 func (h *UsersHandler) DeactivateUserTotp(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	idStr := chi.URLParam(r, "id")
 	_, err := h.db.Exec("UPDATE users SET is_mfa_enabled = 0, totp_secret = '', recovery_codes_json = '[]' WHERE id = ?", idStr)
 	if err != nil {
@@ -508,11 +605,17 @@ func (h *UsersHandler) DeactivateUserTotp(w http.ResponseWriter, r *http.Request
 }
 
 func (h *UsersHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(GlobalLogBuffer.Channels())
 }
 
 func (h *UsersHandler) GetLog(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	logName := chi.URLParam(r, "log")
 	if logName == "" {
 		logName = "paperless"

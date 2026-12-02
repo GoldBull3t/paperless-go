@@ -133,8 +133,12 @@ func (h *DocumentsHandler) TrashAction(w http.ResponseWriter, r *http.Request) {
 			var origName string
 			_ = h.db.QueryRow("SELECT original_filename FROM documents WHERE id = ?", id).Scan(&origName)
 			ext := filepath.Ext(origName)
+			origPath, _, _ := h.getOriginalFilePath(id)
+			if origPath == "" {
+				origPath = filepath.Join(h.cfg.MediaDir, "documents", "originals", fmt.Sprintf("%07d%s", id, ext))
+			}
 			filesToShred = append(filesToShred, fileToDelete{
-				orig:  filepath.Join(h.cfg.MediaDir, "documents", "originals", fmt.Sprintf("%07d%s", id, ext)),
+				orig:  origPath,
 				arch:  filepath.Join(h.cfg.MediaDir, "documents", "archive", fmt.Sprintf("%07d.pdf", id)),
 				thumb: filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id)),
 			})

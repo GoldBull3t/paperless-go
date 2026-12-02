@@ -32,10 +32,18 @@ func NewMailHandler(db *database.DB, cfg ...*config.Config) *MailHandler {
 // Mail Accounts (/api/mail_accounts/)
 
 func (h *MailHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(`
+	user := GetUserFromContext(r.Context())
+	var whereClause string
+	var args []interface{}
+	if user != nil && !user.IsSuperuser {
+		whereClause = "WHERE (owner_id IS NULL OR owner_id = ?)"
+		args = append(args, user.ID)
+	}
+
+	rows, err := h.db.Query(fmt.Sprintf(`
 		SELECT id, name, imap_server, imap_port, imap_security, username, character_set, is_token, account_type, owner_id
-		FROM mail_accounts ORDER BY name ASC
-	`)
+		FROM mail_accounts %s ORDER BY name ASC
+	`, whereClause), args...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -44,8 +52,6 @@ func (h *MailHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 
 	var results []models.MailAccount
 	var allIDs []int
-
-	user := GetUserFromContext(r.Context())
 
 	for rows.Next() {
 		var a models.MailAccount
@@ -219,11 +225,29 @@ func (h *MailHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(created)
 }
 
+func (h *MailHandler) canModifyMailRow(table string, id int, r *http.Request) (bool, bool) {
+	var ownerID sql.NullInt64
+	if err := h.db.QueryRow(fmt.Sprintf("SELECT owner_id FROM %s WHERE id = ?", table), id).Scan(&ownerID); err != nil {
+		return false, false
+	}
+	user := GetUserFromContext(r.Context())
+	if user == nil || user.IsSuperuser || !ownerID.Valid || int(ownerID.Int64) == user.ID {
+		return true, true
+	}
+	return true, false
+}
+
 func (h *MailHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
-	var exists int
-	if err := h.db.QueryRow("SELECT id FROM mail_accounts WHERE id = ?", id).Scan(&exists); err != nil {
+	exists, allowed := h.canModifyMailRow("mail_accounts", id, r)
+	if !exists {
 		http.NotFound(w, r)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
 		return
 	}
 
@@ -323,6 +347,17 @@ func (h *MailHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 
 func (h *MailHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	exists, allowed := h.canModifyMailRow("mail_accounts", id, r)
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return
+	}
 	_, err := h.db.Exec("DELETE FROM mail_accounts WHERE id = ?", id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -334,14 +369,22 @@ func (h *MailHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 // Mail Rules (/api/mail_rules/)
 
 func (h *MailHandler) ListRules(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(`
+	user := GetUserFromContext(r.Context())
+	var whereClause string
+	var args []interface{}
+	if user != nil && !user.IsSuperuser {
+		whereClause = "WHERE (owner_id IS NULL OR owner_id = ?)"
+		args = append(args, user.ID)
+	}
+
+	rows, err := h.db.Query(fmt.Sprintf(`
 		SELECT id, name, account_id, enabled, folder, filter_from, filter_to, filter_subject, filter_body,
 		       filter_attachment_filename_include, filter_attachment_filename_exclude, maximum_age,
 		       action, action_parameter, assign_title_from, assign_tags_json, assign_correspondent_from,
 		       assign_correspondent_id, assign_document_type_id, assign_owner_from_rule, order_num,
 		       attachment_type, consumption_scope, pdf_layout, stop_processing, owner_id
-		FROM mail_rules ORDER BY order_num ASC, name ASC
-	`)
+		FROM mail_rules %s ORDER BY order_num ASC, name ASC
+	`, whereClause), args...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -350,7 +393,6 @@ func (h *MailHandler) ListRules(w http.ResponseWriter, r *http.Request) {
 
 	var results []models.MailRule
 	var allIDs []int
-	user := GetUserFromContext(r.Context())
 
 	for rows.Next() {
 		var mr models.MailRule

@@ -23,6 +23,7 @@ import (
 	"paperless-go/internal/consumer"
 	"paperless-go/internal/crypto"
 	"paperless-go/internal/database"
+	"paperless-go/internal/mail"
 	"paperless-go/internal/models"
 	"paperless-go/internal/queue"
 	"paperless-go/internal/search"
@@ -100,6 +101,23 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 		if safeFTS != "" {
 			conditions = append(conditions, "d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?)")
 			args = append(args, safeFTS)
+			if h.vm != nil && !h.vm.IsUnlocked() {
+				conditions = append(conditions, "d.is_vault = 0")
+			}
+		}
+	}
+
+	// More-like-this similarity filter
+	if moreLikeStr := q.Get("more_like_id"); moreLikeStr != "" {
+		if moreID, err := strconv.Atoi(moreLikeStr); err == nil && moreID > 0 {
+			conditions = append(conditions, "d.id != ?")
+			args = append(args, moreID)
+			conditions = append(conditions, `(
+				(d.correspondent_id IS NOT NULL AND d.correspondent_id = (SELECT correspondent_id FROM documents WHERE id = ?))
+				OR (d.document_type_id IS NOT NULL AND d.document_type_id = (SELECT document_type_id FROM documents WHERE id = ?))
+				OR EXISTS (SELECT 1 FROM document_tags dt1 JOIN document_tags dt2 ON dt1.tag_id = dt2.tag_id WHERE dt1.document_id = d.id AND dt2.document_id = ?)
+			)`)
+			args = append(args, moreID, moreID, moreID)
 		}
 	}
 
@@ -333,6 +351,9 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if contentContains := q.Get("content__icontains"); contentContains != "" {
 		conditions = append(conditions, "d.content LIKE ?")
 		args = append(args, "%"+contentContains+"%")
+		if h.vm != nil && !h.vm.IsUnlocked() {
+			conditions = append(conditions, "d.is_vault = 0")
+		}
 	}
 
 	// ASN filters
@@ -476,8 +497,9 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 			// If truncate_content is requested by Angular UI, don't dump entire OCR text
 			if truncateContent {
-				if len(doc.Content) > 100 {
-					doc.Content = doc.Content[:100] + "..."
+				runes := []rune(doc.Content)
+				if len(runes) > 100 {
+					doc.Content = string(runes[:100]) + "..."
 				}
 			}
 
@@ -500,10 +522,7 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 
-	for i := range results {
-		results[i].Tags = h.getDocTags(results[i].ID)
-		results[i].CustomFields = h.getDocCustomFields(results[i].ID)
-	}
+	h.batchLoadDocTagsAndFields(results)
 
 	if searchQuery != "" {
 		docPtrs := make([]*models.Document, len(results))
@@ -851,8 +870,9 @@ func (h *DocumentsHandler) ReprocessDocuments(w http.ResponseWriter, r *http.Req
 	for _, id := range allowedDocs {
 		docID := id
 		var origName, mimeType string
-		err := h.db.QueryRow("SELECT original_filename, mime_type FROM documents WHERE id = ?", docID).Scan(&origName, &mimeType)
-		if err == nil {
+		var isVault int
+		err := h.db.QueryRow("SELECT original_filename, mime_type, is_vault FROM documents WHERE id = ?", docID).Scan(&origName, &mimeType, &isVault)
+		if err == nil && isVault == 0 {
 			filePath, _, err := h.getOriginalFilePath(docID)
 			if err == nil {
 				h.queue.Enqueue(fmt.Sprintf("Reprocess document %d", docID), origName, filePath, func(tid string) (int, error) {
@@ -1069,25 +1089,28 @@ func (h *DocumentsHandler) Chat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		// 2. RAG retrieval: Find top matching documents via FTS5 / Search
+		// 2. RAG retrieval: Find top matching documents via FTS5 / Search (respecting ownership & vault lock)
 		cleanQuery := sanitizeFTSQuery(input.Message)
-		var rows *sql.Rows
-		var err error
-		if cleanQuery != "" {
-			rows, err = h.db.Query(`
-				SELECT d.id, d.title, d.content, d.created
-				FROM documents d
-				WHERE d.deleted_at IS NULL AND (d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?) OR d.title LIKE ?)
-				ORDER BY d.created DESC LIMIT 5
-			`, cleanQuery, "%"+input.Message+"%")
-		} else {
-			rows, err = h.db.Query(`
-				SELECT d.id, d.title, d.content, d.created
-				FROM documents d
-				WHERE d.deleted_at IS NULL
-				ORDER BY d.created DESC LIMIT 5
-			`)
+		ragConds := []string{"d.deleted_at IS NULL"}
+		var ragArgs []interface{}
+		if user != nil && !user.IsSuperuser {
+			ragConds = append(ragConds, "(d.owner_id IS NULL OR d.owner_id = ?)")
+			ragArgs = append(ragArgs, user.ID)
 		}
+		if h.vm != nil && !h.vm.IsUnlocked() {
+			ragConds = append(ragConds, "d.is_vault = 0")
+		}
+		if cleanQuery != "" {
+			ragConds = append(ragConds, "(d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?) OR d.title LIKE ?)")
+			ragArgs = append(ragArgs, cleanQuery, "%"+input.Message+"%")
+		}
+		ragQuery := fmt.Sprintf(`
+			SELECT d.id, d.title, d.content, d.created
+			FROM documents d
+			WHERE %s
+			ORDER BY d.created DESC LIMIT 5
+		`, strings.Join(ragConds, " AND "))
+		rows, err := h.db.Query(ragQuery, ragArgs...)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1178,6 +1201,12 @@ func (h *DocumentsHandler) ExtractMetadata(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
+	if h.hasLockedVaultDoc([]int{id}) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusLocked)
+		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
+		return
+	}
 
 	if h.consumer == nil || h.consumer.GetExtractorService() == nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -1220,6 +1249,12 @@ func (h *DocumentsHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	}
 	if !allowed {
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if h.hasLockedVaultDoc([]int{id}) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusLocked)
+		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
 		return
 	}
 
@@ -1792,8 +1827,9 @@ func (h *DocumentsHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer stream.Close()
 
+	safeName := strings.NewReplacer(`"`, "_", "\r", "", "\n", "").Replace(filepath.Base(origName))
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, origName))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 	_, _ = io.Copy(w, stream)
 }
 
@@ -2331,6 +2367,54 @@ func (h *DocumentsHandler) fetchDocumentWithUser(id int, user *models.User) (*mo
 	return &doc, nil
 }
 
+func (h *DocumentsHandler) batchLoadDocTagsAndFields(docs []models.Document) {
+	if len(docs) == 0 {
+		return
+	}
+	idxByID := make(map[int]int, len(docs))
+	placeholders := make([]string, len(docs))
+	args := make([]interface{}, len(docs))
+	for i := range docs {
+		idxByID[docs[i].ID] = i
+		placeholders[i] = "?"
+		args[i] = docs[i].ID
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	if rows, err := h.db.Query(fmt.Sprintf("SELECT document_id, tag_id FROM document_tags WHERE document_id IN (%s) ORDER BY tag_id ASC", inClause), args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var docID, tagID int
+			if err := rows.Scan(&docID, &tagID); err == nil {
+				if idx, ok := idxByID[docID]; ok {
+					docs[idx].Tags = append(docs[idx].Tags, tagID)
+				}
+			}
+		}
+	}
+
+	if rows, err := h.db.Query(fmt.Sprintf("SELECT document_id, field_id, value_text FROM document_custom_fields WHERE document_id IN (%s)", inClause), args...); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var docID, fieldID int
+			var val sql.NullString
+			if err := rows.Scan(&docID, &fieldID, &val); err == nil {
+				if idx, ok := idxByID[docID]; ok {
+					var vPtr *string
+					if val.Valid {
+						s := val.String
+						vPtr = &s
+					}
+					docs[idx].CustomFields = append(docs[idx].CustomFields, models.DocumentCustomFieldValue{
+						Field: fieldID,
+						Value: vPtr,
+					})
+				}
+			}
+		}
+	}
+}
+
 func (h *DocumentsHandler) fetchDocument(id int) (*models.Document, error) {
 	return h.fetchDocumentWithUser(id, nil)
 }
@@ -2471,7 +2555,10 @@ func (h *DocumentsHandler) getOriginalFilePath(docID int) (string, string, error
 
 // SystemIntegrityCheck scans all stored documents to detect bit-rot, missing files or silent disk corruption
 func (h *DocumentsHandler) SystemIntegrityCheck(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query("SELECT id, title, original_filename, checksum FROM documents WHERE deleted_at IS NULL ORDER BY id ASC")
+	if !requireSuperuser(w, r) {
+		return
+	}
+	rows, err := h.db.Query("SELECT id, title, original_filename, checksum, is_vault FROM documents WHERE deleted_at IS NULL ORDER BY id ASC")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2492,9 +2579,9 @@ func (h *DocumentsHandler) SystemIntegrityCheck(w http.ResponseWriter, r *http.R
 	missingCount := 0
 
 	for rows.Next() {
-		var id int
+		var id, isVault int
 		var title, origName, checksum string
-		if err := rows.Scan(&id, &title, &origName, &checksum); err != nil {
+		if err := rows.Scan(&id, &title, &origName, &checksum, &isVault); err != nil {
 			continue
 		}
 		totalChecked++
@@ -2524,7 +2611,28 @@ func (h *DocumentsHandler) SystemIntegrityCheck(w http.ResponseWriter, r *http.R
 			continue
 		}
 
-		valid, err := crypto.VerifyFileIntegrity(filePath, checksum, h.cfg.EncryptionKey)
+		var valid bool
+		if isVault == 1 {
+			if h.vm == nil || !h.vm.IsUnlocked() {
+				results = append(results, IntegrityDetail{
+					DocumentID: id,
+					Title:      title,
+					FileName:   origName,
+					Status:     "LOCKED",
+					Detail:     "Vault is locked; unlock vault to verify cryptographic integrity",
+				})
+				continue
+			}
+			vmek, vErr := h.vm.GetActiveVMEK()
+			if vErr != nil {
+				valid = false
+				err = vErr
+			} else {
+				valid, err = crypto.VerifyVaultFileIntegrity(filePath, checksum, vmek)
+			}
+		} else {
+			valid, err = crypto.VerifyFileIntegrity(filePath, checksum, h.cfg.EncryptionKey)
+		}
 		if err != nil || !valid {
 			corruptedCount++
 			results = append(results, IntegrityDetail{
@@ -2626,8 +2734,33 @@ func (h *DocumentsHandler) EmailDocuments(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.sendDocumentsEmail(w, r, input.Documents, input.Addresses, input.Subject, input.Message, input.UseArchiveVersion)
+}
+
+// EmailDocument (/api/documents/{id}/email/ and /api/documents/{id}/email_document/)
+func (h *DocumentsHandler) EmailDocument(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	var input struct {
+		Addresses         string `json:"addresses"`
+		Subject           string `json:"subject"`
+		Message           string `json:"message"`
+		UseArchiveVersion bool   `json:"use_archive_version"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&input)
+	h.sendDocumentsEmail(w, r, []int{id}, input.Addresses, input.Subject, input.Message, input.UseArchiveVersion)
+}
+
+func (h *DocumentsHandler) sendDocumentsEmail(w http.ResponseWriter, r *http.Request, docIDs []int, addresses, subject, message string, useArchive bool) {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.SMTPHost) == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"detail": "SMTP is not configured on this server (set PAPERLESS_SMTP_HOST).",
+		})
+		return
+	}
 	user := GetUserFromContext(r.Context())
-	for _, id := range input.Documents {
+	for _, id := range docIDs {
 		exists, allowed := h.checkDocumentAccess(r, id)
 		if !exists || !allowed {
 			w.Header().Set("Content-Type", "application/json")
@@ -2636,51 +2769,85 @@ func (h *DocumentsHandler) EmailDocuments(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	var uID *int
-	if user != nil {
-		uID = &user.ID
-	}
-	for _, id := range input.Documents {
-		h.logHistory(id, "email", map[string]interface{}{"to": input.Addresses, "subject": input.Subject}, uID)
-		_, _ = h.db.Exec(`
-			INSERT INTO processed_mail (account_id, folder, uid, subject, status, error, received, processed, owner_id)
-			VALUES (1, 'SENT', ?, ?, 'SUCCESS', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
-		`, fmt.Sprintf("doc-%d", id), input.Subject, uID)
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"message": "Email sent", "result": "OK"}`))
-}
-
-// EmailDocument (/api/documents/{id}/email/ and /api/documents/{id}/email_document/)
-func (h *DocumentsHandler) EmailDocument(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
-	exists, allowed := h.checkDocumentAccess(r, id)
-	if !exists || !allowed {
+	if h.hasLockedVaultDoc(docIDs) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"detail": "Insufficient permissions"}`))
+		w.WriteHeader(http.StatusLocked)
+		_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))
 		return
 	}
 
-	var input struct {
-		Addresses         string `json:"addresses"`
-		Subject           string `json:"subject"`
-		Message           string `json:"message"`
-		UseArchiveVersion bool   `json:"use_archive_version"`
+	var recipients []string
+	for _, addr := range strings.Split(addresses, ",") {
+		if trimmed := strings.TrimSpace(addr); trimmed != "" {
+			recipients = append(recipients, trimmed)
+		}
 	}
-	_ = json.NewDecoder(r.Body).Decode(&input)
+	if len(recipients) == 0 {
+		http.Error(w, `{"detail": "At least one recipient address is required."}`, http.StatusBadRequest)
+		return
+	}
 
-	user := GetUserFromContext(r.Context())
+	var attachments []mail.Attachment
+	for _, id := range docIDs {
+		filePath, mimeType, err := h.getBestFilePath(id, !useArchive)
+		if err != nil {
+			continue
+		}
+		var isVault int
+		var origName string
+		_ = h.db.QueryRow("SELECT is_vault, original_filename FROM documents WHERE id = ?", id).Scan(&isVault, &origName)
+		var stream io.ReadCloser
+		if isVault == 1 && h.vm != nil {
+			stream, err = h.vm.OpenDecryptedStream(filePath)
+		} else {
+			stream, err = crypto.OpenDecryptedStream(filePath, h.cfg.EncryptionKey)
+		}
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(stream)
+		_ = stream.Close()
+		if readErr != nil {
+			continue
+		}
+		if origName == "" {
+			origName = filepath.Base(filePath)
+		}
+		attachments = append(attachments, mail.Attachment{
+			Filename: origName,
+			MimeType: mimeType,
+			Data:     data,
+		})
+	}
+
+	smtpCfg := mail.SMTPConfig{
+		Host:     h.cfg.SMTPHost,
+		Port:     h.cfg.SMTPPort,
+		Username: h.cfg.SMTPUser,
+		Password: h.cfg.SMTPPassword,
+		From:     h.cfg.SMTPFrom,
+		UseTLS:   h.cfg.SMTPUseTLS,
+	}
+	if err := mail.SendEmail(smtpCfg, recipients, subject, message, attachments); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"detail": "Failed to send email: " + err.Error(),
+		})
+		return
+	}
+
 	var uID *int
 	if user != nil {
 		uID = &user.ID
 	}
-	h.logHistory(id, "email", map[string]interface{}{"to": input.Addresses, "subject": input.Subject}, uID)
-	_, _ = h.db.Exec(`
-		INSERT INTO processed_mail (account_id, folder, uid, subject, status, error, received, processed, owner_id)
-		VALUES (1, 'SENT', ?, ?, 'SUCCESS', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
-	`, fmt.Sprintf("doc-%d", id), input.Subject, uID)
+	for _, id := range docIDs {
+		h.logHistory(id, "email", map[string]interface{}{"to": addresses, "subject": subject}, uID)
+		_, _ = h.db.Exec(`
+			INSERT INTO processed_mail (account_id, folder, uid, subject, status, error, received, processed, owner_id)
+			VALUES (NULL, 'SENT', ?, ?, 'SUCCESS', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+		`, fmt.Sprintf("doc-%d", id), subject, uID)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"message": "Email sent", "result": "OK"}`))

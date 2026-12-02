@@ -82,6 +82,10 @@ func CleanBaseURL(rawURL string) (string, error) {
 	if u.Host == "" {
 		return "", fmt.Errorf("invalid host in URL %q", rawURL)
 	}
+	hostLower := strings.ToLower(u.Hostname())
+	if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
+		return "", fmt.Errorf("blocked metadata host %q", hostLower)
+	}
 
 	base := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 	path := strings.TrimRight(u.Path, "/")

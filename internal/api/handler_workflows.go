@@ -88,6 +88,9 @@ func (h *WorkflowsHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) Create(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input models.Workflow
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -125,6 +128,9 @@ func (h *WorkflowsHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) Update(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 
 	var input map[string]interface{}
@@ -179,6 +185,9 @@ func (h *WorkflowsHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	_, _ = h.db.Exec("DELETE FROM workflows WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)
@@ -210,6 +219,9 @@ func (h *WorkflowsHandler) fetchWorkflow(id int) (*models.Workflow, error) {
 }
 
 func (h *WorkflowsHandler) RunWorkflow(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	if id <= 0 {
 		http.Error(w, `{"detail": "Invalid workflow ID"}`, http.StatusBadRequest)
@@ -261,6 +273,9 @@ func (h *WorkflowsHandler) RunWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) RunAllWorkflows(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var req struct {
 		Documents []int `json:"documents"`
 	}
@@ -382,6 +397,9 @@ func (h *WorkflowsHandler) GetTrigger(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) CreateTrigger(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input models.WorkflowTrigger
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -407,6 +425,9 @@ func (h *WorkflowsHandler) CreateTrigger(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *WorkflowsHandler) UpdateTrigger(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	var input models.WorkflowTrigger
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -432,6 +453,9 @@ func (h *WorkflowsHandler) UpdateTrigger(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *WorkflowsHandler) DeleteTrigger(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	_, _ = h.db.Exec("DELETE FROM workflow_triggers WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)
@@ -554,6 +578,9 @@ func (h *WorkflowsHandler) GetAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WorkflowsHandler) CreateAction(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input models.WorkflowAction
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -591,6 +618,9 @@ func (h *WorkflowsHandler) CreateAction(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *WorkflowsHandler) UpdateAction(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	var input models.WorkflowAction
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -629,6 +659,9 @@ func (h *WorkflowsHandler) UpdateAction(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *WorkflowsHandler) DeleteAction(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	_, _ = h.db.Exec("DELETE FROM workflow_actions WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)

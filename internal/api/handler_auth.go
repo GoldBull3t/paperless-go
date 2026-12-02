@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,19 +18,31 @@ import (
 	"paperless-go/internal/oidc"
 )
 
+type mfaChallenge struct {
+	UserID    int
+	Username  string
+	Remember  bool
+	ExpiresAt time.Time
+}
+
 type AuthHandler struct {
-	db          *database.DB
-	authSvc     *auth.Service
-	rateLimiter *auth.RateLimiter
-	oidcClient  *oidc.Client
+	db            *database.DB
+	authSvc       *auth.Service
+	rateLimiter   *auth.RateLimiter
+	oidcClient    *oidc.Client
+	mu            sync.Mutex
+	mfaChallenges map[string]mfaChallenge
+	pendingTOTP   map[int]string
 }
 
 func NewAuthHandler(db *database.DB, authSvc *auth.Service, oidcClient *oidc.Client) *AuthHandler {
 	return &AuthHandler{
-		db:          db,
-		authSvc:     authSvc,
-		rateLimiter: auth.NewRateLimiter(5, 5*time.Minute, 5*time.Minute),
-		oidcClient:  oidcClient,
+		db:            db,
+		authSvc:       authSvc,
+		rateLimiter:   auth.NewRateLimiter(5, 5*time.Minute, 5*time.Minute),
+		oidcClient:    oidcClient,
+		mfaChallenges: make(map[string]mfaChallenge),
+		pendingTOTP:   make(map[int]string),
 	}
 }
 
@@ -43,12 +58,19 @@ type TokenResponse struct {
 }
 
 func (h *AuthHandler) getClientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		parts := strings.Split(forwarded, ",")
-		return strings.TrimSpace(parts[0])
+	// Only trust proxy forwarding headers when explicitly configured via PAPERLESS_TRUSTED_PROXIES
+	if os.Getenv("PAPERLESS_TRUSTED_PROXIES") != "" {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			return strings.TrimSpace(parts[0])
+		}
+		if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
+			return strings.TrimSpace(realIP)
+		}
 	}
-	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		return strings.TrimSpace(realIP)
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
 }
@@ -141,14 +163,15 @@ func (h *AuthHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE users SET auth_token = ? WHERE id = ?", token, id)
 	}
 
-	_ = h.authSvc.CreateSession(id, token, r)
+	sessionToken := auth.GenerateToken(40)
+	_ = h.authSvc.CreateSession(id, sessionToken, r)
 
 	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 
-	// Also set sessionid cookie for browser compatibility
+	// Set isolated per-login sessionid cookie for browser compatibility
 	http.SetCookie(w, &http.Cookie{
 		Name:     "sessionid",
-		Value:    token,
+		Value:    sessionToken,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   isSecure,
@@ -159,18 +182,17 @@ func (h *AuthHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(TokenResponse{Token: token})
 }
 
-func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
-	// Sanitize next parameter against Open Redirect vulnerabilities
-	cleanNext := func(next string) string {
-		if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
-			return "/"
-		}
-		return next
+func cleanNextURL(next string) string {
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
+		return "/"
 	}
+	return next
+}
 
-	next := cleanNext(r.URL.Query().Get("next"))
+func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
+	next := cleanNextURL(r.URL.Query().Get("next"))
 	if next == "/" && r.FormValue("next") != "" {
-		next = cleanNext(r.FormValue("next"))
+		next = cleanNextURL(r.FormValue("next"))
 	}
 
 	// If already authenticated, redirect to next or home
@@ -194,30 +216,65 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 		}
 		password := r.FormValue("password")
 		code := strings.TrimSpace(r.FormValue("code"))
-		remember := r.FormValue("remember") != ""
+		mfaToken := strings.TrimSpace(r.FormValue("mfa_token"))
+		remember := r.FormValue("remember") == "true" || r.FormValue("remember") == "on" || r.FormValue("remember") == "1"
 
 		var id int
 		var hash, token, totpSecret, recoveryJSON string
 		var isMfa bool
-		err := h.db.QueryRow(`
-			SELECT id, password_hash, auth_token, is_mfa_enabled, totp_secret, recovery_codes_json
-			FROM users WHERE username = ? AND is_active = 1
-		`, username).Scan(&id, &hash, &token, &isMfa, &totpSecret, &recoveryJSON)
 
-		if err != nil || !h.authSvc.CheckPassword(hash, password) {
-			if err != nil {
-				auth.DummyBcryptCompare(password)
+		if mfaToken != "" {
+			h.mu.Lock()
+			ch, ok := h.mfaChallenges[mfaToken]
+			if ok && time.Now().After(ch.ExpiresAt) {
+				delete(h.mfaChallenges, mfaToken)
+				ok = false
 			}
-			h.rateLimiter.RecordFailure(clientIP)
-			h.renderLoginForm(w, "The username and/or password you specified are not correct.", next, false, "", "", false)
-			return
+			h.mu.Unlock()
+			if !ok {
+				h.renderLoginForm(w, "Two-factor challenge expired. Please sign in again.", next, false, "", "", false)
+				return
+			}
+			err := h.db.QueryRow(`
+				SELECT id, password_hash, auth_token, is_mfa_enabled, totp_secret, recovery_codes_json
+				FROM users WHERE id = ? AND is_active = 1
+			`, ch.UserID).Scan(&id, &hash, &token, &isMfa, &totpSecret, &recoveryJSON)
+			if err != nil {
+				h.renderLoginForm(w, "Account unavailable.", next, false, "", "", false)
+				return
+			}
+			username = ch.Username
+			remember = ch.Remember
+		} else {
+			err := h.db.QueryRow(`
+				SELECT id, password_hash, auth_token, is_mfa_enabled, totp_secret, recovery_codes_json
+				FROM users WHERE username = ? AND is_active = 1
+			`, username).Scan(&id, &hash, &token, &isMfa, &totpSecret, &recoveryJSON)
+
+			if err != nil || !h.authSvc.CheckPassword(hash, password) {
+				if err != nil {
+					auth.DummyBcryptCompare(password)
+				}
+				h.rateLimiter.RecordFailure(clientIP)
+				h.renderLoginForm(w, "The username and/or password you specified are not correct.", next, false, "", "", false)
+				return
+			}
 		}
 
 		// 2FA Verification
 		if isMfa {
 			if code == "" {
-				// Password verified, render 2FA challenge form!
-				h.renderLoginForm(w, "", next, true, username, password, remember)
+				// Password verified, issue short-lived server-side MFA challenge token (never embed password in HTML)
+				challengeToken := auth.GenerateToken(32)
+				h.mu.Lock()
+				h.mfaChallenges[challengeToken] = mfaChallenge{
+					UserID:    id,
+					Username:  username,
+					Remember:  remember,
+					ExpiresAt: time.Now().Add(5 * time.Minute),
+				}
+				h.mu.Unlock()
+				h.renderLoginForm(w, "", next, true, username, challengeToken, remember)
 				return
 			}
 
@@ -232,8 +289,24 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 
 			if !valid {
 				h.rateLimiter.RecordFailure(clientIP)
-				h.renderLoginForm(w, "Invalid two-factor authentication code. Please try again.", next, true, username, password, remember)
+				if mfaToken == "" {
+					mfaToken = auth.GenerateToken(32)
+					h.mu.Lock()
+					h.mfaChallenges[mfaToken] = mfaChallenge{
+						UserID:    id,
+						Username:  username,
+						Remember:  remember,
+						ExpiresAt: time.Now().Add(5 * time.Minute),
+					}
+					h.mu.Unlock()
+				}
+				h.renderLoginForm(w, "Invalid two-factor authentication code. Please try again.", next, true, username, mfaToken, remember)
 				return
+			}
+			if mfaToken != "" {
+				h.mu.Lock()
+				delete(h.mfaChallenges, mfaToken)
+				h.mu.Unlock()
 			}
 		}
 
@@ -245,6 +318,10 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 			_, _ = h.db.Exec("UPDATE users SET auth_token = ? WHERE id = ?", token, id)
 		}
 
+		// Create an isolated per-login session token so individual sessions can be revoked
+		sessionToken := auth.GenerateToken(40)
+		_ = h.authSvc.CreateSession(id, sessionToken, r)
+
 		maxAge := 0
 		if remember {
 			maxAge = 30 * 24 * 3600 // 30 days
@@ -254,7 +331,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     "sessionid",
-			Value:    token,
+			Value:    sessionToken,
 			Path:     "/",
 			MaxAge:   maxAge,
 			HttpOnly: true,
@@ -278,7 +355,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 	h.renderLoginForm(w, "", next, false, "", "", true)
 }
 
-func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next string, is2FA bool, username, password string, remember bool) {
+func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next string, is2FA bool, username, mfaToken string, remember bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 
@@ -296,7 +373,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 		formContent = fmt.Sprintf(`
 		<form method="POST" action="/accounts/login/?next=%s" id="loginForm">
 			<input type="hidden" name="login" value="%s">
-			<input type="hidden" name="password" value="%s">
+			<input type="hidden" name="mfa_token" value="%s">
 			<input type="hidden" name="remember" value="%t">
 
 			<div class="alert alert-info d-flex align-items-center mb-3" role="alert">
@@ -318,7 +395,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 				<a href="/accounts/login/?next=%s" class="small text-muted text-decoration-none">&larr; Back to sign in</a>
 			</div>
 		</form>
-		`, html.EscapeString(next), html.EscapeString(username), html.EscapeString(password), remember, html.EscapeString(username), errorHtml, html.EscapeString(next))
+		`, html.EscapeString(next), html.EscapeString(username), html.EscapeString(mfaToken), remember, html.EscapeString(username), errorHtml, html.EscapeString(next))
 	} else {
 		rememberChecked := "checked"
 		if !remember {
@@ -544,7 +621,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 				<span>&bull;</span>
 				<a href="/vault" class="text-decoration-none text-muted">Security Vault</a>
 				<span>&bull;</span>
-				<a href="/api/schema/view/" class="text-decoration-none text-muted">API Docs</a>
+				<a href="/api/schema/swagger-ui/" class="text-decoration-none text-muted">API Docs</a>
 			</div>
 		</footer>
 	</main>
@@ -597,6 +674,9 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("sessionid"); err == nil && c.Value != "" {
+		_, _ = h.db.Exec("DELETE FROM user_sessions WHERE token_hash = ?", auth.HashToken(c.Value))
+	}
 	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	http.SetCookie(w, &http.Cookie{
 		Name:     "sessionid",
@@ -677,16 +757,21 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 // GetTotpSettings returns secret and QR SVG for enabling TOTP (Feature #15)
 func (h *AuthHandler) GetTotpSettings(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
-	username := "admin"
-	if user != nil {
-		username = user.Username
+	if user == nil {
+		http.Error(w, `{"detail": "Unauthorized"}`, http.StatusUnauthorized)
+		return
 	}
+	username := user.Username
 
 	secret, err := auth.GenerateSecret()
 	if err != nil {
 		http.Error(w, "Failed to generate TOTP secret", http.StatusInternalServerError)
 		return
 	}
+
+	h.mu.Lock()
+	h.pendingTOTP[user.ID] = secret
+	h.mu.Unlock()
 
 	qrSVG, err := auth.GenerateQRCodeSVG(secret, username, "Paperless-ngx")
 	if err != nil {
@@ -706,10 +791,11 @@ func (h *AuthHandler) GetTotpSettings(w http.ResponseWriter, r *http.Request) {
 // ActivateTotp verifies code and enables TOTP (Feature #15)
 func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
-	userID := 1
-	if user != nil {
-		userID = user.ID
+	if user == nil {
+		http.Error(w, `{"detail": "Unauthorized"}`, http.StatusUnauthorized)
+		return
 	}
+	userID := user.ID
 
 	var payload struct {
 		Secret string `json:"secret"`
@@ -720,6 +806,17 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.mu.Lock()
+	expectedSecret, hasPending := h.pendingTOTP[userID]
+	h.mu.Unlock()
+	if hasPending {
+		if payload.Secret != "" && payload.Secret != expectedSecret {
+			http.Error(w, `{"detail": "TOTP secret mismatch. Please reload TOTP setup."}`, http.StatusBadRequest)
+			return
+		}
+		payload.Secret = expectedSecret
+	}
+
 	if !auth.VerifyCode(payload.Secret, payload.Code) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -728,6 +825,11 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 			"detail":  "Invalid TOTP verification code. Please check your authenticator app time.",
 		})
 		return
+	}
+	if hasPending {
+		h.mu.Lock()
+		delete(h.pendingTOTP, userID)
+		h.mu.Unlock()
 	}
 
 	recoveryCodes := auth.GenerateRecoveryCodes()
@@ -755,10 +857,11 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 // DeactivateTotp disables TOTP for the current user
 func (h *AuthHandler) DeactivateTotp(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
-	userID := 1
-	if user != nil {
-		userID = user.ID
+	if user == nil {
+		http.Error(w, `{"detail": "Unauthorized"}`, http.StatusUnauthorized)
+		return
 	}
+	userID := user.ID
 
 	_, _ = h.db.Exec("UPDATE users SET is_mfa_enabled = 0, totp_secret = '', recovery_codes_json = '[]' WHERE id = ?", userID)
 
@@ -900,10 +1003,7 @@ func (h *AuthHandler) OIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := oidc.GenerateRandomState()
-	next := r.URL.Query().Get("next")
-	if next == "" {
-		next = "/"
-	}
+	next := cleanNextURL(r.URL.Query().Get("next"))
 
 	stateValue := fmt.Sprintf("%s:%s", state, next)
 	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
@@ -943,7 +1043,7 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 	expectedState := parts[0]
 	next := "/"
 	if len(parts) > 1 && parts[1] != "" {
-		next = parts[1]
+		next = cleanNextURL(parts[1])
 	}
 
 	incomingState := r.URL.Query().Get("state")
@@ -1021,10 +1121,13 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	sessionToken := auth.GenerateToken(40)
+	_ = h.authSvc.CreateSession(userID, sessionToken, r)
+
 	maxAge := 30 * 24 * 3600 // 30 days
 	http.SetCookie(w, &http.Cookie{
 		Name:     "sessionid",
-		Value:    authToken,
+		Value:    sessionToken,
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,

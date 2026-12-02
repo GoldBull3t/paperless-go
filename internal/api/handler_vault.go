@@ -2,20 +2,27 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"paperless-go/internal/auth"
 	"paperless-go/internal/vault"
 )
 
 type VaultHandler struct {
-	vm       *vault.VaultManager
-	mediaDir string
+	vm          *vault.VaultManager
+	mediaDir    string
+	rateLimiter *auth.RateLimiter
 }
 
 func NewVaultHandler(vm *vault.VaultManager, mediaDir ...string) *VaultHandler {
-	vh := &VaultHandler{vm: vm}
+	vh := &VaultHandler{
+		vm:          vm,
+		rateLimiter: auth.NewRateLimiter(5, 5*time.Minute, 5*time.Minute),
+	}
 	if len(mediaDir) > 0 {
 		vh.mediaDir = mediaDir[0]
 	}
@@ -55,6 +62,17 @@ func (h *VaultHandler) Setup(w http.ResponseWriter, r *http.Request) {
 
 // Unlock (/api/vault/unlock/) unlocks the vault for user session
 func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
+	if h.rateLimiter != nil {
+		if allowed, remaining := h.rateLimiter.Allow(r.RemoteAddr); !allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": fmt.Sprintf("Too many unlock attempts. Please wait %d seconds.", int(remaining.Seconds())),
+			})
+			return
+		}
+	}
+
 	var input struct {
 		MasterPassword string `json:"master_password"`
 	}
@@ -63,12 +81,25 @@ func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ok, remainingSec, err := h.vm.Unlock(input.MasterPassword)
+	var ok bool
+	var remainingSec int
+	var err error
+	if user := GetUserFromContext(r.Context()); user != nil {
+		ok, remainingSec, err = h.vm.UnlockForUser(input.MasterPassword, user.ID)
+	} else {
+		ok, remainingSec, err = h.vm.Unlock(input.MasterPassword)
+	}
 	if !ok || err != nil {
+		if h.rateLimiter != nil {
+			h.rateLimiter.RecordFailure(r.RemoteAddr)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"detail": "Invalid master password"}`))
 		return
+	}
+	if h.rateLimiter != nil {
+		h.rateLimiter.Reset(r.RemoteAddr)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -91,6 +122,10 @@ func (h *VaultHandler) Status(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if user := GetUserFromContext(r.Context()); user != nil && unlocked && !h.vm.IsUnlockedForUser(user.ID) {
+		unlocked = false
+		remSec = 0
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -135,6 +170,20 @@ func (h *VaultHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 
 // Recover (/api/vault/recover/) recovers vault access with Emergency Recovery Key
 func (h *VaultHandler) Recover(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
+	if h.rateLimiter != nil {
+		if allowed, remaining := h.rateLimiter.Allow("recover:" + r.RemoteAddr); !allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": fmt.Sprintf("Too many recovery attempts. Please wait %d seconds.", int(remaining.Seconds())),
+			})
+			return
+		}
+	}
+
 	var input struct {
 		RecoveryKey       string `json:"recovery_key"`
 		NewMasterPassword string `json:"new_master_password"`
@@ -145,10 +194,16 @@ func (h *VaultHandler) Recover(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.vm.Recover(input.RecoveryKey, input.NewMasterPassword); err != nil {
+		if h.rateLimiter != nil {
+			h.rateLimiter.RecordFailure("recover:" + r.RemoteAddr)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
 		return
+	}
+	if h.rateLimiter != nil {
+		h.rateLimiter.Reset("recover:" + r.RemoteAddr)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -193,7 +248,25 @@ func (h *VaultHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
 // ToggleDocumentVault (/api/documents/{id}/vault/) marks or unmarks document as vault protected
 func (h *VaultHandler) ToggleDocumentVault(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
-	if !h.vm.IsUnlocked() {
+	user := GetUserFromContext(r.Context())
+	if user != nil {
+		exists, allowed := h.vm.CanAccessDocument(id, user.ID, user.IsSuperuser)
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if !allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+			return
+		}
+	}
+	isUnlocked := h.vm.IsUnlocked()
+	if user != nil {
+		isUnlocked = h.vm.IsUnlockedForUser(user.ID)
+	}
+	if !isUnlocked {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "Vault is locked. Unlock vault to modify protected documents."}`))
@@ -456,6 +529,35 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 					<div class="small text-muted">Generates a fresh 256-bit VMEK and atomically re-encrypts all vault documents on disk</div>
 				</button>
 			</div>
+
+			<form id="changePassForm" class="mt-3 p-3 border rounded" style="display:none;">
+				<div class="fw-semibold mb-2">Change Master Password</div>
+				<div class="mb-2">
+					<label class="form-label small" for="oldMasterPassInput">Current Master Password</label>
+					<input type="password" class="form-control form-control-sm" id="oldMasterPassInput" required autocomplete="current-password">
+				</div>
+				<div class="mb-3">
+					<label class="form-label small" for="newMasterPassInput">New Master Password (min 8 chars)</label>
+					<input type="password" class="form-control form-control-sm" id="newMasterPassInput" required minlength="8" autocomplete="new-password">
+				</div>
+				<div class="d-flex gap-2">
+					<button type="submit" class="btn btn-sm btn-primary">Save Password</button>
+					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelChangePass">Cancel</button>
+				</div>
+			</form>
+
+			<form id="rotateKeyForm" class="mt-3 p-3 border border-warning rounded" style="display:none;">
+				<div class="fw-semibold text-warning mb-1">Rotate Encryption Key (VMEK)</div>
+				<p class="small text-muted mb-2">This will generate a new 256-bit VMEK and atomically re-encrypt all vault documents on disk.</p>
+				<div class="mb-3">
+					<label class="form-label small" for="rotateMasterPassInput">Confirm Master Password</label>
+					<input type="password" class="form-control form-control-sm" id="rotateMasterPassInput" required autocomplete="current-password">
+				</div>
+				<div class="d-flex gap-2">
+					<button type="submit" class="btn btn-sm btn-warning">Confirm &amp; Rotate Key</button>
+					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelRotateKey">Cancel</button>
+				</div>
+			</form>
 		</div>
 
 		<!-- Container: Emergency Recovery (Accordion/Panel) -->
@@ -542,6 +644,17 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			}, 1000);
 		}
 
+		function getCSRFToken() {
+			const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+			return m ? decodeURIComponent(m[1]) : '';
+		}
+		function vaultPostHeaders() {
+			return {
+				'Content-Type': 'application/json',
+				'X-CSRFToken': getCSRFToken()
+			};
+		}
+
 		async function refreshStatus() {
 			try {
 				const res = await fetch('/api/vault/status/');
@@ -606,7 +719,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			try {
 				const res = await fetch('/api/vault/setup/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: vaultPostHeaders(),
 					body: JSON.stringify({ master_password: p1, auto_lock_minutes: autoLock })
 				});
 				const data = await res.json();
@@ -641,7 +754,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			try {
 				const res = await fetch('/api/vault/unlock/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: vaultPostHeaders(),
 					body: JSON.stringify({ master_password: pass })
 				});
 				const data = await res.json();
@@ -657,7 +770,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 		// Lock Immediately
 		document.getElementById('lockNowBtn').addEventListener('click', async () => {
 			try {
-				await fetch('/api/vault/lock/', { method: 'POST' });
+				await fetch('/api/vault/lock/', { method: 'POST', headers: vaultPostHeaders() });
 				showToast('Vault locked.');
 				refreshStatus();
 			} catch (e) {
@@ -684,7 +797,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			try {
 				const res = await fetch('/api/vault/recover/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: vaultPostHeaders(),
 					body: JSON.stringify({ recovery_key: key, new_master_password: newPass })
 				});
 				const data = await res.json();
@@ -696,42 +809,55 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			}
 		});
 
-		// Change Password
-		document.getElementById('btnChangePass').addEventListener('click', async () => {
-			const oldP = prompt('Enter CURRENT Master Password:');
-			if (!oldP) return;
-			const newP = prompt('Enter NEW Master Password (min 8 characters):');
-			if (!newP || newP.length < 8) {
-				alert('Password too short');
-				return;
-			}
+		// Change Password (masked form)
+		document.getElementById('btnChangePass').addEventListener('click', () => {
+			document.getElementById('rotateKeyForm').style.display = 'none';
+			document.getElementById('changePassForm').style.display = 'block';
+		});
+		document.getElementById('btnCancelChangePass').addEventListener('click', () => {
+			document.getElementById('changePassForm').style.display = 'none';
+		});
+		document.getElementById('changePassForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const oldP = document.getElementById('oldMasterPassInput').value;
+			const newP = document.getElementById('newMasterPassInput').value;
 			try {
 				const res = await fetch('/api/vault/change_password/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: vaultPostHeaders(),
 					body: JSON.stringify({ old_master_password: oldP, new_master_password: newP })
 				});
 				const data = await res.json();
 				if (!res.ok) throw new Error(data.detail || 'Change failed');
+				document.getElementById('changePassForm').reset();
+				document.getElementById('changePassForm').style.display = 'none';
 				showToast('Master password changed successfully!');
 			} catch (err) {
 				showToast(err.message, true);
 			}
 		});
 
-		// Rotate Key
-		document.getElementById('btnRotateKey').addEventListener('click', async () => {
-			if (!confirm('This will generate a new 256-bit VMEK and atomically re-encrypt all vault documents on physical storage. Proceed?')) return;
-			const pass = prompt('Confirm with Master Password:');
-			if (!pass) return;
+		// Rotate Key (masked form)
+		document.getElementById('btnRotateKey').addEventListener('click', () => {
+			document.getElementById('changePassForm').style.display = 'none';
+			document.getElementById('rotateKeyForm').style.display = 'block';
+		});
+		document.getElementById('btnCancelRotateKey').addEventListener('click', () => {
+			document.getElementById('rotateKeyForm').style.display = 'none';
+		});
+		document.getElementById('rotateKeyForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const pass = document.getElementById('rotateMasterPassInput').value;
 			try {
 				const res = await fetch('/api/vault/rotate_key/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: vaultPostHeaders(),
 					body: JSON.stringify({ master_password: pass })
 				});
 				const data = await res.json();
 				if (!res.ok) throw new Error(data.detail || 'Rotation failed');
+				document.getElementById('rotateKeyForm').reset();
+				document.getElementById('rotateKeyForm').style.display = 'none';
 				showToast('Encryption key rotated! ' + data.reencrypted_documents + ' documents re-encrypted.');
 				refreshStatus();
 			} catch (err) {

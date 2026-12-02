@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"database/sql"
@@ -70,6 +70,9 @@ func (h *ConfigHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ConfigHandler) Patch(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	current := h.getConfigItem()
 
 	var patch map[string]interface{}

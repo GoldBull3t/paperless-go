@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,6 +71,17 @@ type Config struct {
 	BackupDir           string
 	BackupIntervalHours int
 	BackupRetentionDays int
+
+	// SMTP Outbound Email Configuration
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+	SMTPUseTLS   bool
+
+	// Network Proxy Trust Configuration
+	TrustedProxies string
 }
 
 func Load() *Config {
@@ -96,7 +109,7 @@ func Load() *Config {
 	dbPath := getEnv("PAPERLESS_DB_PATH", filepath.Join(dataDir, "paperless.db"))
 	port := getEnvInt("PAPERLESS_PORT", 8000)
 	host := getEnv("PAPERLESS_HOST", "0.0.0.0")
-	secret := getEnv("PAPERLESS_SECRET_KEY", "paperless-go-super-secret-key-change-me")
+	secret := loadOrGenerateSecretKey(dataDir)
 	ocrMode := getEnv("PAPERLESS_OCR_MODE", "auto")
 	ocrWorkers := getEnvInt("PAPERLESS_OCR_WORKERS", 1)
 	defaultLang := getEnv("PAPERLESS_DEFAULT_LANGUAGE", "en-US")
@@ -186,7 +199,33 @@ func Load() *Config {
 		BackupDir:             getEnv("PAPERLESS_BACKUP_DIR", filepath.Join(dataDir, "backups")),
 		BackupIntervalHours:   getEnvInt("PAPERLESS_BACKUP_INTERVAL_HOURS", 24),
 		BackupRetentionDays:   getEnvInt("PAPERLESS_BACKUP_RETENTION_DAYS", 7),
+		SMTPHost:              getEnv("PAPERLESS_SMTP_HOST", ""),
+		SMTPPort:              getEnvInt("PAPERLESS_SMTP_PORT", 587),
+		SMTPUser:              getEnv("PAPERLESS_SMTP_USER", ""),
+		SMTPPassword:          getEnv("PAPERLESS_SMTP_PASSWORD", ""),
+		SMTPFrom:              getEnv("PAPERLESS_SMTP_FROM", ""),
+		SMTPUseTLS:            getEnv("PAPERLESS_SMTP_TLS", "true") == "true",
+		TrustedProxies:        getEnv("PAPERLESS_TRUSTED_PROXIES", ""),
 	}
+}
+
+func loadOrGenerateSecretKey(dataDir string) string {
+	if env := os.Getenv("PAPERLESS_SECRET_KEY"); env != "" && env != "change-this-to-a-secure-random-key" {
+		return env
+	}
+	keyFile := filepath.Join(dataDir, ".secret_key")
+	if b, err := os.ReadFile(keyFile); err == nil {
+		if k := strings.TrimSpace(string(b)); len(k) >= 32 {
+			return k
+		}
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	generated := hex.EncodeToString(buf)
+	_ = os.WriteFile(keyFile, []byte(generated), 0600)
+	return generated
 }
 
 func getEnv(key, defaultVal string) string {

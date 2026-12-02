@@ -49,7 +49,7 @@ func (h *ScanHandler) GetScanners(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var results []scanner.ScannerInfo
+	results := []scanner.ScannerInfo{}
 	if h.db != nil {
 		rows, err := h.db.Query(`
 			SELECT id, name, url, make_and_model, last_status,
@@ -540,6 +540,17 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 		const dateStr = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
 		document.getElementById('docName').value = 'Scan_' + dateStr + '.pdf';
 
+		function getCSRFToken() {
+			const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+			return m ? decodeURIComponent(m[1]) : '';
+		}
+		function scanPostHeaders() {
+			return {
+				'Content-Type': 'application/json',
+				'X-CSRFToken': getCSRFToken()
+			};
+		}
+
 		let loadedScanners = [];
 		const scannerSelect = document.getElementById('scannerSelect');
 		const adfSensorBadge = document.getElementById('adfSensorBadge');
@@ -639,7 +650,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			try {
 				const res = await fetch('/api/scanners/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: scanPostHeaders(),
 					body: JSON.stringify({ name: name, url: url })
 				});
 				if (!res.ok) {
@@ -692,7 +703,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			try {
 				const res = await fetch('/api/scan/scan/', {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
+					headers: scanPostHeaders(),
 					body: JSON.stringify(payload)
 				});
 				if (!res.ok) throw new Error(await res.text());

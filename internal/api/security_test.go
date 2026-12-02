@@ -1,4 +1,4 @@
-﻿package api
+package api
 
 import (
 	"bytes"
@@ -265,14 +265,19 @@ func TestSecurityCSRFProtection(t *testing.T) {
 	router, db, _, cleanup := setupSecurityTestEnvironment(t, false)
 	defer cleanup()
 
-	// Retrieve session token for user
+	// Retrieve API token and create a real session for cookie authentication
 	var token string
 	_ = db.QueryRow("SELECT auth_token FROM users WHERE id = 1").Scan(&token)
+	sessionToken := "csrf-test-session-token-12345"
+	_, _ = db.Exec(`
+		INSERT INTO user_sessions (user_id, token_hash, device_name, ip_address, user_agent)
+		VALUES (1, ?, 'Test Browser', '127.0.0.1', 'GoTest')
+	`, auth.HashToken(sessionToken))
 
 	// 1. Cookie-authenticated request without CSRF token header should fail with 403 Forbidden
 	req := httptest.NewRequest("POST", "/api/tags/", bytes.NewBufferString(`{"name": "CSRFTag", "color": "#ff0000"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: "sessionid", Value: token})
+	req.AddCookie(&http.Cookie{Name: "sessionid", Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: "csrftoken", Value: "valid-csrf-secret"})
 
 	rec := router.Do(req)
@@ -284,7 +289,7 @@ func TestSecurityCSRFProtection(t *testing.T) {
 	req2 := httptest.NewRequest("POST", "/api/tags/", bytes.NewBufferString(`{"name": "CSRFTag", "color": "#ff0000"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("X-CSRFToken", "valid-csrf-secret")
-	req2.AddCookie(&http.Cookie{Name: "sessionid", Value: token})
+	req2.AddCookie(&http.Cookie{Name: "sessionid", Value: sessionToken})
 	req2.AddCookie(&http.Cookie{Name: "csrftoken", Value: "valid-csrf-secret"})
 
 	rec2 := router.Do(req2)

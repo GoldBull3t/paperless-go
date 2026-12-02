@@ -51,15 +51,25 @@ func (h *BulkObjectsHandler) BulkEditObjects(w http.ResponseWriter, r *http.Requ
 			if targetTable != "" {
 				for _, id := range input.Objects {
 					if input.Owner != nil {
-						if *input.Owner <= 0 {
-							if _, err := tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ?", targetTable), id); err != nil {
-								return fmt.Errorf("failed to reset owner for %s ID %d: %w", targetTable, id, err)
+						var res sql.Result
+						var err error
+						if user != nil && !user.IsSuperuser {
+							if *input.Owner <= 0 {
+								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)", targetTable), id, user.ID)
+							} else {
+								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)", targetTable), *input.Owner, id, user.ID)
 							}
 						} else {
-							if _, err := tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ?", targetTable), *input.Owner, id); err != nil {
-								return fmt.Errorf("failed to update owner for %s ID %d: %w", targetTable, id, err)
+							if *input.Owner <= 0 {
+								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ?", targetTable), id)
+							} else {
+								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ?", targetTable), *input.Owner, id)
 							}
 						}
+						if err != nil {
+							return fmt.Errorf("failed to update owner for %s ID %d: %w", targetTable, id, err)
+						}
+						_ = res
 					}
 				}
 			}
