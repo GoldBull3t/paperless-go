@@ -40,13 +40,13 @@ RUN addgroup -g 1000 -S appgroup && \
 
 WORKDIR /app
 
-# Copy compiled Go binary and web static assets (Angular SPA)
-COPY --from=builder /app/paperless-go /app/paperless-go
-COPY web /app/web
-
 # Create required runtime data, media, and consume directories with correct ownership
 RUN mkdir -p /app/data /app/media /app/consume && \
     chown -R appuser:appgroup /app
+
+# Copy compiled Go binary and web static assets with direct ownership (avoids duplicating 300MB layer via chown -R)
+COPY --chown=appuser:appgroup --from=builder /app/paperless-go /app/paperless-go
+COPY --chown=appuser:appgroup web /app/web
 
 # Run as non-privileged user
 USER appuser
