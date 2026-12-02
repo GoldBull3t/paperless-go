@@ -94,6 +94,12 @@ func TestCreateSuperuser(t *testing.T) {
 	if err := svc.CreateSuperuser("cli_user", "cli_pass_999", "cli@local.test"); err != nil {
 		t.Fatalf("CreateSuperuser failed: %v", err)
 	}
+	if err := svc.CreateSuperuser("cli_user", "new_pass_111", "cli@local.test"); err == nil {
+		t.Fatalf("expected CreateSuperuser to refuse overwriting existing user without forceReset")
+	}
+	if err := svc.CreateOrResetSuperuser("cli_user", "new_pass_111", "cli@local.test", true); err != nil {
+		t.Fatalf("expected CreateOrResetSuperuser with forceReset=true to succeed: %v", err)
+	}
 
 	var count int
 	if err := db.QueryRow("SELECT COUNT(*) FROM users WHERE username = 'cli_user' AND is_superuser = 1").Scan(&count); err != nil || count != 1 {

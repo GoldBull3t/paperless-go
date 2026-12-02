@@ -109,8 +109,13 @@ func (s *Service) EnsureAdminUser(adminUser, adminPass, adminEmail string) (bool
 	return true, generatedPassword, nil
 }
 
-// CreateSuperuser creates a new administrator account directly (used by CLI subcommand createsuperuser)
+// CreateSuperuser creates a new administrator account directly (never overwrites an existing user).
 func (s *Service) CreateSuperuser(username, password, email string) error {
+	return s.CreateOrResetSuperuser(username, password, email, false)
+}
+
+// CreateOrResetSuperuser creates a new administrator account, or resets an existing one only if forceReset is true.
+func (s *Service) CreateOrResetSuperuser(username, password, email string, forceReset bool) error {
 	if strings.TrimSpace(username) == "" || strings.TrimSpace(password) == "" {
 		return fmt.Errorf("username and password cannot be empty")
 	}
@@ -122,6 +127,18 @@ func (s *Service) CreateSuperuser(username, password, email string) error {
 		return err
 	}
 	token := GenerateToken(40)
+
+	if !forceReset {
+		var exists int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE username = ?", username).Scan(&exists); err == nil && exists > 0 {
+			return fmt.Errorf("user %q already exists (pass --force-reset to overwrite)", username)
+		}
+		_, err = s.db.Exec(`
+			INSERT INTO users (username, password_hash, email, first_name, last_name, is_superuser, is_staff, is_active, auth_token)
+			VALUES (?, ?, ?, 'Super', 'User', 1, 1, 1, ?)
+		`, username, hash, email, token)
+		return err
+	}
 
 	_, err = s.db.Exec(`
 		INSERT INTO users (username, password_hash, email, first_name, last_name, is_superuser, is_staff, is_active, auth_token)

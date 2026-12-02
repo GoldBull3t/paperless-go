@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -62,22 +63,44 @@ func main() {
 			user := "admin"
 			pass := ""
 			email := "admin@paperless.local"
-			if len(os.Args) > 2 {
-				user = os.Args[2]
+			forceReset := false
+			var positional []string
+			for _, arg := range os.Args[2:] {
+				if arg == "--force-reset" {
+					forceReset = true
+				} else if !strings.HasPrefix(arg, "--") {
+					positional = append(positional, arg)
+				}
 			}
-			if len(os.Args) > 3 {
-				pass = os.Args[3]
+			if len(positional) > 0 {
+				user = positional[0]
 			}
-			if len(os.Args) > 4 {
-				email = os.Args[4]
+			if len(positional) > 1 {
+				pass = positional[1]
 			}
+			if len(positional) > 2 {
+				email = positional[2]
+			}
+			if pass == "-" {
+				fmt.Print("Enter new password: ")
+				line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				pass = strings.TrimSpace(line)
+			} else if pass != "" {
+				fmt.Fprintln(os.Stderr, "⚠️  WARNING: Passing password as a CLI argument exposes it in shell history/process list. Omit password to auto-generate or pass '-' to read from stdin.")
+			}
+			generated := false
 			if pass == "" {
 				pass = auth.GenerateRandomPassword(16)
+				generated = true
 			}
-			if err := authSvc.CreateSuperuser(user, pass, email); err != nil {
+			if err := authSvc.CreateOrResetSuperuser(user, pass, email, forceReset); err != nil {
 				log.Fatalf("Failed creating superuser: %v", err)
 			}
-			fmt.Printf("✨ Superuser created successfully! Username: %s | Password: %s | Email: %s\n", user, pass, email)
+			if generated {
+				fmt.Printf("✨ Superuser created successfully! Username: %s | Generated Password: %s | Email: %s\n", user, pass, email)
+			} else {
+				fmt.Printf("✨ Superuser saved successfully! Username: %s | Email: %s\n", user, email)
+			}
 			return
 
 		case "migrate-ngx", "migrate":
