@@ -1,11 +1,20 @@
 package config
 
 import (
-	"os"
+	"path/filepath"
 	"testing"
 )
 
+func setTempConfigDirs(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("PAPERLESS_DATA_DIR", filepath.Join(tmp, "data"))
+	t.Setenv("PAPERLESS_MEDIA_DIR", filepath.Join(tmp, "media"))
+	t.Setenv("PAPERLESS_CONSUME_DIR", filepath.Join(tmp, "consume"))
+}
+
 func TestConfig_LoadDefaults(t *testing.T) {
+	setTempConfigDirs(t)
 	cfg := Load()
 	if cfg == nil {
 		t.Fatal("expected non-nil config")
@@ -22,18 +31,12 @@ func TestConfig_LoadDefaults(t *testing.T) {
 }
 
 func TestConfig_LoadCustomEnvs(t *testing.T) {
-	_ = os.Setenv("PAPERLESS_PORT", "9999")
-	_ = os.Setenv("PAPERLESS_LOG_LEVEL", "debug")
-	_ = os.Setenv("PAPERLESS_LOG_FORMAT", "json")
-	_ = os.Setenv("PAPERLESS_ADMIN_USER", "custom_adm")
-	_ = os.Setenv("PAPERLESS_ADMIN_PASSWORD", "secretpass123")
-	defer func() {
-		_ = os.Unsetenv("PAPERLESS_PORT")
-		_ = os.Unsetenv("PAPERLESS_LOG_LEVEL")
-		_ = os.Unsetenv("PAPERLESS_LOG_FORMAT")
-		_ = os.Unsetenv("PAPERLESS_ADMIN_USER")
-		_ = os.Unsetenv("PAPERLESS_ADMIN_PASSWORD")
-	}()
+	setTempConfigDirs(t)
+	t.Setenv("PAPERLESS_PORT", "9999")
+	t.Setenv("PAPERLESS_LOG_LEVEL", "debug")
+	t.Setenv("PAPERLESS_LOG_FORMAT", "json")
+	t.Setenv("PAPERLESS_ADMIN_USER", "custom_adm")
+	t.Setenv("PAPERLESS_ADMIN_PASSWORD", "secretpass123")
 
 	cfg := Load()
 	if cfg.Port != 9999 {

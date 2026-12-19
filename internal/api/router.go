@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,9 @@ func NewRouter(
 
 	// Standard middlewares
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	if cfg.TrustedProxies != "" {
+		r.Use(middleware.RealIP)
+	}
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Compress(5))
@@ -57,9 +60,15 @@ func NewRouter(
 		AllowedOrigins: allowedOrigins,
 		AllowOriginFunc: func(r *http.Request, origin string) bool {
 			if len(allowedOrigins) == 0 {
-				// By default, allow same-origin and local network clients
-				if origin == "" || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "https://localhost") {
+				// By default, allow same-origin and local loopback clients only
+				if origin == "" {
 					return true
+				}
+				if u, err := url.Parse(origin); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+					host := u.Hostname()
+					if host == "localhost" || host == "127.0.0.1" {
+						return true
+					}
 				}
 				return false
 			}

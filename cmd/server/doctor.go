@@ -43,7 +43,7 @@ func RunDoctor(db *database.DB, cfg *config.Config) bool {
 		filepath.Join(cfg.MediaDir, "documents", "originals"),
 		filepath.Join(cfg.MediaDir, "documents", "thumbnails"),
 		filepath.Join(cfg.MediaDir, "documents", "archive"),
-		"./consume",
+		cfg.ConsumeDir,
 	}
 	dirIssues := 0
 	for _, d := range dirs {
