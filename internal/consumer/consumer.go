@@ -489,21 +489,22 @@ func (c *Consumer) ConsumeFileWithContext(ctx context.Context, srcPath, original
 	}
 
 	// 10. Attempt to generate searchable PDF/A archive version or convert Office to PDF (Features #1 & #3)
+	// Always read from plaintext srcPath (destPath may already be encrypted at rest!).
 	archivePath := filepath.Join(c.cfg.MediaDir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
 	_ = os.MkdirAll(filepath.Dir(archivePath), 0755)
 	archiveGenerated := false
 
 	if strings.Contains(mimeType, "pdf") {
 		archiveFileName := fmt.Sprintf("%07d.pdf", docID)
-		if GenerateArchivePDFWithContext(ctx, destPath, archivePath) {
+		if GenerateArchivePDFWithContext(ctx, srcPath, archivePath) {
 			if _, err := c.db.Exec("UPDATE documents SET archive_filename = ? WHERE id = ?", archiveFileName, docID); err != nil {
 				log.Printf("[ERROR] Failed updating archive_filename for doc %d: %v", docID, err)
 			}
 			archiveGenerated = true
 		}
-	} else if IsOfficeDocument(destPath, mimeType) {
+	} else if IsOfficeDocument(srcPath, mimeType) {
 		archiveFileName := fmt.Sprintf("%07d.pdf", docID)
-		if ConvertOfficeToPDF(destPath, archivePath) {
+		if ConvertOfficeToPDF(srcPath, archivePath) {
 			if _, err := c.db.Exec("UPDATE documents SET archive_filename = ? WHERE id = ?", archiveFileName, docID); err != nil {
 				log.Printf("[ERROR] Failed updating archive_filename for doc %d: %v", docID, err)
 			}
@@ -511,14 +512,28 @@ func (c *Consumer) ConsumeFileWithContext(ctx context.Context, srcPath, original
 		}
 	}
 
-	// 11. Generate and store thumbnail
+	// 11. Generate and store thumbnail (always from plaintext archive/srcPath)
 	thumbFileName := fmt.Sprintf("%07d.png", docID)
 	thumbPath := filepath.Join(c.cfg.MediaDir, "documents", "thumbnails", thumbFileName)
 	_ = os.MkdirAll(filepath.Dir(thumbPath), 0755)
 	if archiveGenerated {
 		_ = GenerateThumbnail(archivePath, thumbPath, "application/pdf")
 	} else {
-		_ = GenerateThumbnail(destPath, thumbPath, mimeType)
+		_ = GenerateThumbnail(srcPath, thumbPath, mimeType)
+	}
+
+	// If encryption at rest is enabled, encrypt the newly generated archive PDF as well.
+	if archiveGenerated && c.cfg.EncryptionAtRest {
+		tmpEnc := archivePath + ".enc.tmp"
+		if err := crypto.EncryptFileStream(archivePath, tmpEnc, c.cfg.EncryptionKey); err == nil {
+			if err := os.Rename(tmpEnc, archivePath); err != nil {
+				_ = os.Remove(tmpEnc)
+				log.Printf("[ERROR] Failed replacing archive with encrypted version for doc %d: %v", docID, err)
+			}
+		} else {
+			_ = os.Remove(tmpEnc)
+			log.Printf("[ERROR] Failed encrypting archive PDF for doc %d: %v", docID, err)
+		}
 	}
 
 	// Compute perceptual hash (dHash) for visual duplicate detection

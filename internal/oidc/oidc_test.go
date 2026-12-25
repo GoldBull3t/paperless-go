@@ -66,5 +66,19 @@ func TestOIDCClient(t *testing.T) {
 	if info.Email != "test@example.com" || info.Sub != "user_12345" || info.PreferredUsername != "john_doe" {
 		t.Fatalf("Unexpected userinfo: %+v", info)
 	}
+
+	// Test PKCE + nonce auth URL and exchange
+	verifier, challenge := GeneratePKCEPair()
+	nonce := GenerateRandomState()
+	pkceURL, err := client.GetAuthURLWithPKCE(context.Background(), state, "", challenge, nonce)
+	if err != nil {
+		t.Fatalf("Failed to get PKCE auth URL: %v", err)
+	}
+	if !strings.Contains(pkceURL, "code_challenge="+challenge) || !strings.Contains(pkceURL, "code_challenge_method=S256") || !strings.Contains(pkceURL, "nonce="+nonce) {
+		t.Fatalf("Malformed PKCE auth URL: %s", pkceURL)
+	}
+	if _, err := client.ExchangeCodeWithPKCE(context.Background(), "mock_code", "", verifier); err != nil {
+		t.Fatalf("PKCE token exchange failed: %v", err)
+	}
 }
 

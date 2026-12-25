@@ -72,7 +72,11 @@ func setupSecurityTestEnvironment(t *testing.T, autoLogin bool) (*chiMuxWrapper,
 }
 
 func TestSecurityAutoLoginDisabledByDefault(t *testing.T) {
-	// 1. Verify default config has AutoLogin = false
+	// 1. Verify default config has AutoLogin = false (isolated from repo working directory)
+	tmpDir := t.TempDir()
+	t.Setenv("PAPERLESS_DATA_DIR", filepath.Join(tmpDir, "data"))
+	t.Setenv("PAPERLESS_MEDIA_DIR", filepath.Join(tmpDir, "media"))
+	t.Setenv("PAPERLESS_CONSUME_DIR", filepath.Join(tmpDir, "consume"))
 	defaultCfg := config.Load()
 	if defaultCfg.AutoLogin {
 		t.Fatalf("Expected Config.Load() to have AutoLogin = false by default, got true")
@@ -345,5 +349,48 @@ func TestSecurityDjangoAdminRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityCORSRejectsLookalikeLocalhostOrigin(t *testing.T) {
+	router, _, _, cleanup := setupSecurityTestEnvironment(t, false)
+	defer cleanup()
+
+	reqEvil := httptest.NewRequest("OPTIONS", "/api/documents/", nil)
+	reqEvil.Header.Set("Origin", "http://localhost.evil.com")
+	reqEvil.Header.Set("Access-Control-Request-Method", "GET")
+	recEvil := router.Do(reqEvil)
+	if got := recEvil.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("Expected evil lookalike origin to be rejected, got Access-Control-Allow-Origin=%q", got)
+	}
+
+	reqLocal := httptest.NewRequest("OPTIONS", "/api/documents/", nil)
+	reqLocal.Header.Set("Origin", "http://localhost:8000")
+	reqLocal.Header.Set("Access-Control-Request-Method", "GET")
+	recLocal := router.Do(reqLocal)
+	if got := recLocal.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:8000" {
+		t.Fatalf("Expected localhost:8000 origin to be allowed, got Access-Control-Allow-Origin=%q", got)
+	}
+}
+
+func TestSecurityRateLimitIgnoresSpoofedForwardedForByDefault(t *testing.T) {
+	t.Setenv("PAPERLESS_TRUSTED_PROXIES", "")
+	router, _, _, cleanup := setupSecurityTestEnvironment(t, false)
+	defer cleanup()
+
+	body := `{"username":"admin","password":"wrong-password"}`
+	// Send 6 failed login attempts from the same RemoteAddr with rotating spoofed X-Forwarded-For headers
+	var lastCode int
+	for i := 1; i <= 6; i++ {
+		req := httptest.NewRequest("POST", "/api/token/", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.10:54321"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i))
+		rec := router.Do(req)
+		lastCode = rec.Code
+	}
+	if lastCode != http.StatusTooManyRequests {
+		t.Fatalf("Expected 429 Too Many Requests despite spoofed X-Forwarded-For headers, got %d", lastCode)
+	}
+}
+
 
 

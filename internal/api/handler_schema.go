@@ -210,14 +210,13 @@ func (h *SchemaHandler) SwaggerUI(w http.ResponseWriter, r *http.Request) {
 func (h *SchemaHandler) Redoc(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	html := `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 	<title>Paperless-ngx API Documentation - ReDoc</title>
 	<meta charset="utf-8"/>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
-	<link href="https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700" rel="stylesheet">
-	<style>body { margin: 0; padding: 0; }</style>
+	<style>body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }</style>
 </head>
 <body>
 	<redoc spec-url='/api/schema/'></redoc>

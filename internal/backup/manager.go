@@ -57,6 +57,26 @@ func (m *Manager) CreateSnapshot() (string, error) {
 	return dstPath, nil
 }
 
+// CreateFullBackupZip creates an atomic DB snapshot and bundles it with all media directories into a zip archive.
+func (m *Manager) CreateFullBackupZip() (string, error) {
+	if err := os.MkdirAll(m.cfg.BackupDir, 0700); err != nil {
+		return "", fmt.Errorf("failed to create backup directory: %w", err)
+	}
+	timestamp := time.Now().UTC().Format("2006-01-02_15-04-05")
+	tmpDB := filepath.Join(m.cfg.BackupDir, fmt.Sprintf(".tmp-snapshot-%s.db", timestamp))
+	defer os.Remove(tmpDB)
+
+	if err := m.db.BackupTo(tmpDB); err != nil {
+		return "", fmt.Errorf("VACUUM INTO backup failed: %w", err)
+	}
+	zipPath := filepath.Join(m.cfg.BackupDir, fmt.Sprintf("paperless-full-backup-%s.zip", timestamp))
+	if err := m.createFullZipArchive(tmpDB, zipPath); err != nil {
+		return "", err
+	}
+	m.cleanupExpiredSnapshots()
+	return zipPath, nil
+}
+
 func (m *Manager) createFullZipArchive(dbSnapshotPath, zipDstPath string) error {
 	tmpZip := zipDstPath + ".tmp"
 	zf, err := os.OpenFile(tmpZip, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)

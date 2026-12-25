@@ -513,11 +513,27 @@ func ImportWithDryRun(db *database.DB, cfg *config.Config, sourceDir string, dry
 				valBool = &v
 			}
 			if fieldID > 0 && docID > 0 {
-				_, _ = db.Exec(`
-					INSERT INTO document_custom_fields (document_id, custom_field_id, value_text, value_bool, value_date, value_number)
-					VALUES (?, ?, ?, ?, ?, ?)
-					ON CONFLICT(document_id, custom_field_id) DO UPDATE SET value_text = excluded.value_text, value_bool = excluded.value_bool, value_date = excluded.value_date, value_number = excluded.value_number
-				`, docID, fieldID, valStr, valBool, valDate, valNum)
+				var valueText string
+				switch {
+				case valStr != nil:
+					valueText = *valStr
+				case valDate != nil:
+					valueText = *valDate
+				case valNum != nil:
+					valueText = fmt.Sprintf("%v", *valNum)
+				case valBool != nil:
+					valueText = fmt.Sprintf("%t", *valBool)
+				}
+				if b, err := json.Marshal(valueText); err == nil {
+					valueText = string(b)
+				}
+				if _, err := db.Exec(`
+					INSERT INTO document_custom_fields (document_id, field_id, value_text)
+					VALUES (?, ?, ?)
+					ON CONFLICT(document_id, field_id) DO UPDATE SET value_text = excluded.value_text
+				`, docID, fieldID, valueText); err != nil {
+					log.Printf("[WARN] Exporter failed importing custom field instance (doc=%d, field=%d): %v", docID, fieldID, err)
+				}
 			}
 
 		case "documents.note":

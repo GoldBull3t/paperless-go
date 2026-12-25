@@ -205,17 +205,18 @@ func (p *OllamaProvider) Embed(ctx context.Context, texts []string) ([][]float32
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
 			return nil, fmt.Errorf("Ollama embeddings returned status %d", resp.StatusCode)
 		}
 
 		var res struct {
 			Embedding []float32 `json:"embedding"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-			return nil, err
+		decErr := json.NewDecoder(resp.Body).Decode(&res)
+		_ = resp.Body.Close()
+		if decErr != nil {
+			return nil, decErr
 		}
 		result[i] = res.Embedding
 	}
@@ -447,9 +448,8 @@ func (p *GeminiProvider) Embed(ctx context.Context, texts []string) ([][]float32
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
 			return nil, fmt.Errorf("Gemini embedding returned status %d", resp.StatusCode)
 		}
 
@@ -458,8 +458,10 @@ func (p *GeminiProvider) Embed(ctx context.Context, texts []string) ([][]float32
 				Values []float32 `json:"values"`
 			} `json:"embedding"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-			return nil, err
+		decErr := json.NewDecoder(resp.Body).Decode(&res)
+		_ = resp.Body.Close()
+		if decErr != nil {
+			return nil, decErr
 		}
 		result[i] = res.Embedding.Values
 	}

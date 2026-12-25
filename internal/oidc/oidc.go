@@ -3,6 +3,8 @@ package oidc
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -120,6 +122,10 @@ func (c *Client) ensureDiscovery(ctx context.Context) error {
 }
 
 func (c *Client) GetAuthURL(ctx context.Context, state, redirectURI string) (string, error) {
+	return c.GetAuthURLWithPKCE(ctx, state, redirectURI, "", "")
+}
+
+func (c *Client) GetAuthURLWithPKCE(ctx context.Context, state, redirectURI, codeChallenge, nonce string) (string, error) {
 	if err := c.ensureDiscovery(ctx); err != nil {
 		return "", err
 	}
@@ -143,12 +149,23 @@ func (c *Client) GetAuthURL(ctx context.Context, state, redirectURI string) (str
 	q.Set("redirect_uri", rURI)
 	q.Set("scope", strings.Join(c.cfg.Scopes, " "))
 	q.Set("state", state)
+	if codeChallenge != "" {
+		q.Set("code_challenge", codeChallenge)
+		q.Set("code_challenge_method", "S256")
+	}
+	if nonce != "" {
+		q.Set("nonce", nonce)
+	}
 	u.RawQuery = q.Encode()
 
 	return u.String(), nil
 }
 
 func (c *Client) ExchangeCode(ctx context.Context, code, redirectURI string) (*TokenResponse, error) {
+	return c.ExchangeCodeWithPKCE(ctx, code, redirectURI, "")
+}
+
+func (c *Client) ExchangeCodeWithPKCE(ctx context.Context, code, redirectURI, codeVerifier string) (*TokenResponse, error) {
 	if err := c.ensureDiscovery(ctx); err != nil {
 		return nil, err
 	}
@@ -167,6 +184,9 @@ func (c *Client) ExchangeCode(ctx context.Context, code, redirectURI string) (*T
 	data.Set("redirect_uri", rURI)
 	data.Set("client_id", c.cfg.ClientID)
 	data.Set("client_secret", c.cfg.ClientSecret)
+	if codeVerifier != "" {
+		data.Set("code_verifier", codeVerifier)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", c.cfg.TokenURL, strings.NewReader(data.Encode()))
 	if err != nil {
@@ -230,5 +250,15 @@ func GenerateRandomState() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// GeneratePKCEPair creates a cryptographically random RFC 7636 verifier and S256 challenge.
+func GeneratePKCEPair() (verifier string, challenge string) {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	verifier = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challenge
 }
 

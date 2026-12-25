@@ -119,6 +119,12 @@ func (h *MailHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		o := int(owner.Int64)
 		a.Owner = &o
 	}
+	if user := GetUserFromContext(r.Context()); user != nil && !user.IsSuperuser && (a.Owner == nil || *a.Owner != user.ID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to view this mail account."}`))
+		return
+	}
 	a.Password = "**********"
 	a.UserCanChange = true
 	if user != nil && !user.IsSuperuser {
@@ -510,6 +516,12 @@ func (h *MailHandler) GetRule(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if user := GetUserFromContext(r.Context()); user != nil && !user.IsSuperuser && (!ownerID.Valid || int(ownerID.Int64) != user.ID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to view this mail rule."}`))
 		return
 	}
 	if err := json.Unmarshal([]byte(tagsJSON), &mr.AssignTags); err != nil {

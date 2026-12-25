@@ -494,6 +494,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>Sign in - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
@@ -515,13 +516,20 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 				--bg-app: #121315;
 				--bg-card: #242529;
 				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
+				--text-muted: #cbd5e1;
+				--bs-secondary-color: #cbd5e1;
+				--bs-body-color: #e2e8f0;
+				--bs-body-bg: #121315;
 				--border-color: #34373d;
+				--warning-text: #fbbf24;
 				--primary-color: #1f7a2d;
 				--primary-hover: #279939;
 				--primary-focus-shadow: rgba(31, 122, 45, 0.35);
 				--input-bg: #1c1d21;
 			}
+		}
+		@media (prefers-reduced-motion: reduce) {
+			*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 		}
 		html, body {
 			height: 100%%;
@@ -621,7 +629,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 		.caps-warning {
 			display: none;
 			font-size: 0.82rem;
-			color: #eab308;
+			color: var(--warning-text, #92400e);
 			margin-top: 4px;
 		}
 		.form-check-input:checked {
@@ -910,7 +918,7 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// DeactivateTotp disables TOTP for the current user
+// DeactivateTotp disables TOTP for the current user (requires password or valid TOTP code confirmation).
 func (h *AuthHandler) DeactivateTotp(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	if user == nil {
@@ -918,6 +926,36 @@ func (h *AuthHandler) DeactivateTotp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := user.ID
+
+	var payload struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+	}
+
+	var passwordHash, totpSecret string
+	var isMFAEnabled int
+	if err := h.db.QueryRow("SELECT password_hash, COALESCE(totp_secret, ''), COALESCE(is_mfa_enabled, 0) FROM users WHERE id = ?", userID).Scan(&passwordHash, &totpSecret, &isMFAEnabled); err != nil {
+		http.Error(w, `{"detail": "User not found"}`, http.StatusNotFound)
+		return
+	}
+	if isMFAEnabled == 1 {
+		verified := false
+		if payload.Password != "" && h.authSvc.CheckPassword(passwordHash, payload.Password) {
+			verified = true
+		}
+		if !verified && payload.Code != "" && totpSecret != "" && auth.VerifyCode(totpSecret, payload.Code) {
+			verified = true
+		}
+		if !verified {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail": "Password or valid TOTP code is required to disable 2FA."}`))
+			return
+		}
+	}
 
 	_, _ = h.db.Exec("UPDATE users SET is_mfa_enabled = 0, totp_secret = '', recovery_codes_json = '[]' WHERE id = ?", userID)
 
@@ -1058,6 +1096,8 @@ func (h *AuthHandler) OIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := oidc.GenerateRandomState()
+	nonce := oidc.GenerateRandomState()
+	pkceVerifier, pkceChallenge := oidc.GeneratePKCEPair()
 	next := cleanNextURL(r.URL.Query().Get("next"))
 
 	stateValue := fmt.Sprintf("%s:%s", state, next)
@@ -1072,8 +1112,17 @@ func (h *AuthHandler) OIDCLogin(w http.ResponseWriter, r *http.Request) {
 		Secure:   isSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "oidc_pkce",
+		Value:    pkceVerifier,
+		Path:     "/",
+		MaxAge:   300,
+		HttpOnly: true,
+		Secure:   isSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
 
-	authURL, err := h.oidcClient.GetAuthURL(r.Context(), state, "")
+	authURL, err := h.oidcClient.GetAuthURLWithPKCE(r.Context(), state, "", pkceChallenge, nonce)
 	if err != nil {
 		http.Error(w, "Failed to initiate OIDC login: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -1124,7 +1173,21 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	tokenResp, err := h.oidcClient.ExchangeCode(r.Context(), code, "")
+	codeVerifier := ""
+	if pkceCookie, err := r.Cookie("oidc_pkce"); err == nil {
+		codeVerifier = pkceCookie.Value
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "oidc_pkce",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   isSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	tokenResp, err := h.oidcClient.ExchangeCodeWithPKCE(r.Context(), code, "", codeVerifier)
 	if err != nil {
 		http.Error(w, "Failed to exchange authorization code: "+err.Error(), http.StatusInternalServerError)
 		return
