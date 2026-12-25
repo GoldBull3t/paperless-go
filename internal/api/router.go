@@ -492,9 +492,15 @@ func NewRouter(
 	r.Get("/api/auth/oidc/login", authH.OIDCLogin)
 	r.Get("/api/auth/oidc/callback", authH.OIDCCallback)
 
-	// Static assets (/static/*) with directory listing disabled
+	// Static assets (/static/*) with directory listing disabled and cache headers for CSS/JS
 	staticFS := http.FileServer(noDirListingFS{http.Dir(cfg.StaticDir)})
-	r.Handle("/static/*", http.StripPrefix("/static/", staticFS))
+	r.Handle("/static/*", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ext := strings.ToLower(filepath.Ext(r.URL.Path))
+		if ext == ".css" || ext == ".js" || ext == ".woff2" || ext == ".svg" || ext == ".ico" || ext == ".png" {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
+		staticFS.ServeHTTP(w, r)
+	})))
 
 	// Localized Angular Frontend (/en-US/, /pt-PT/, etc.)
 	frontendDir := filepath.Join(cfg.StaticDir, "frontend")
@@ -578,59 +584,19 @@ func NewRouter(
 		}
 
 		ps := getPortalStrings(r)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		html404 := fmt.Sprintf(`<!doctype html>
-<html lang="%s">
-<head>
-	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>%s - Paperless-ngx</title>
-	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
-	<link rel="stylesheet" href="/static/bootstrap.min.css">
-	<link rel="stylesheet" href="/static/portals.css">
-	<style>
-		body {
-			background-color: var(--bg-app);
-			color: var(--text-main);
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			min-height: 100dvh;
-			padding: 1rem;
-			margin: 0;
-			font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-		}
-		.card-box {
-			background: var(--bg-card);
-			border: 1px solid var(--border-color);
-			border-radius: var(--portal-radius);
-			padding: 2.75rem 2rem;
-			text-align: center;
-			max-width: 440px;
-			box-shadow: var(--portal-shadow);
-		}
-		.btn-primary {
-			background-color: var(--primary-color);
-			border-color: var(--primary-color);
-			font-weight: 500;
-		}
-		.btn-primary:hover {
-			background-color: var(--primary-hover);
-			border-color: var(--primary-hover);
-		}
-	</style>
-</head>
-<body>
-	<div class="card-box">
-		<h1 class="display-3 fw-bold text-muted mb-2">404</h1>
-		<h2 class="h4 mb-2">%s</h2>
-		<p class="text-muted small mb-4">%s</p>
-		<a href="/" class="btn btn-primary px-4">%s</a>
-	</div>
-</body>
-</html>`, ps.HTMLLang, ps.PageNotFound, ps.PageNotFound, ps.PageNotFoundMsg, ps.ReturnHome)
-		_, _ = w.Write([]byte(html404))
+		renderPortalTemplate(w, http.StatusNotFound, "error.html", struct {
+			S              PortalStrings
+			Code           string
+			Heading        string
+			Message        string
+			ShowHomeButton bool
+		}{
+			S:              ps,
+			Code:           "404",
+			Heading:        ps.PageNotFound,
+			Message:        ps.PageNotFoundMsg,
+			ShowHomeButton: true,
+		})
 	})
 
 	return r

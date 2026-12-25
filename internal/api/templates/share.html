@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="{{.S.HTMLLang}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{.Title}} - Paperless-ngx</title>
+	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
+	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
+	<script src="/static/portals.js"></script>
+</head>
+<body class="share-body">
+	<header class="portal-nav">
+		<div class="d-flex align-items-center gap-3 min-w-0">
+			<svg width="28" height="28" viewBox="0 0 48 48" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+				<rect width="48" height="48" rx="10" fill="var(--primary-color)"/>
+				<path d="M14 12C14 10.8954 14.8954 10 16 10H26L34 18V36C34 37.1046 33.1046 38 32 38H16C14.8954 38 14 37.1046 14 36V12Z" fill="white" fill-opacity="0.96"/>
+				<path d="M26 10V18H34L26 10Z" fill="white" fill-opacity="0.58"/>
+			</svg>
+			<div class="min-w-0">
+				<h1 class="h6 fw-bold mb-0 text-truncate" title="{{.Title}}">{{.Title}}</h1>
+				<div class="d-flex align-items-center gap-2 flex-wrap mt-1">
+					<span class="status-badge status-badge-muted py-0 px-2">{{.FileExt}}</span>
+					<span class="status-badge status-badge-muted py-0 px-2">{{.FileSize}}</span>
+					<span class="status-badge status-badge-muted py-0 px-2">{{.ExpirationText}}</span>
+				</div>
+			</div>
+		</div>
+
+		<div class="portal-nav-links">
+			<button type="button" class="btn btn-outline-secondary btn-sm" id="copyShareLinkBtn">{{.S.ShareCopyLink}}</button>
+			<a href="?raw=1" target="_blank" rel="noopener noreferrer" class="btn btn-outline-secondary btn-sm">{{.S.ShareFullscreen}}</a>
+			<a href="?download=1" class="btn btn-primary btn-sm">{{.S.ShareDownload}}</a>
+			<button type="button" class="theme-toggle" id="themeToggleBtn" aria-label="{{.S.ToggleTheme}}" title="{{.S.ToggleTheme}}">
+				<svg width="15" height="15" fill="currentColor" aria-hidden="true" viewBox="0 0 16 16"><path d="M6 .278a.768.768 0 0 1 .08.858 7.208 7.208 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.349 8.349 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.752.752 0 0 1 6 .278z"/></svg>
+			</button>
+		</div>
+	</header>
+
+	<main class="share-content">
+		{{if .IsPDF}}
+		<iframe src="?raw=1#toolbar=0" title="{{.Title}}" class="pdf-viewer"></iframe>
+		{{else if .IsImage}}
+		<div class="img-viewer-wrap">
+			<img src="?raw=1" alt="{{.Title}}" class="img-fluid rounded">
+		</div>
+		{{else}}
+		<div class="portal-card m-auto text-center" style="max-width: 440px;">
+			<svg width="56" height="56" fill="currentColor" class="text-muted mb-3" aria-hidden="true" viewBox="0 0 16 16"><path d="M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5L14 4.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5h-2z"/></svg>
+			<h2 class="h5 fw-bold mb-2">{{.DownloadName}}</h2>
+			<p class="text-muted small mb-4">{{.S.ShareNoPreview}}</p>
+			<a href="?download=1" class="btn btn-primary px-4">{{.S.ShareDownload}} ({{.FileSize}})</a>
+		</div>
+		{{end}}
+	</main>
+
+	<div class="portal-toast" id="toastNotice" role="status" aria-live="polite"></div>
+
+	<script>
+		document.getElementById('copyShareLinkBtn').addEventListener('click', () => {
+			window.PaperlessPortal.copyText(window.location.href.split('?')[0], {{.S.ShareCopied}}, {{.S.ShareCopyFail}});
+		});
+	</script>
+</body>
+</html>

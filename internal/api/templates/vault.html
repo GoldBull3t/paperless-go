@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="{{.S.HTMLLang}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{.S.VaultTitle}}</title>
+	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
+	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
+	<script src="/static/portals.js"></script>
+</head>
+<body>
+	<header class="portal-nav">
+		<a href="/" class="portal-brand">
+			<svg width="28" height="28" viewBox="0 0 48 48" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+				<rect width="48" height="48" rx="10" fill="var(--primary-color)"/>
+				<path d="M14 12C14 10.8954 14.8954 10 16 10H26L34 18V36C34 37.1046 33.1046 38 32 38H16C14.8954 38 14 37.1046 14 36V12Z" fill="white" fill-opacity="0.96"/>
+				<path d="M26 10V18H34L26 10Z" fill="white" fill-opacity="0.58"/>
+			</svg>
+			<span>Paperless-ngx</span>
+			<span class="portal-brand-badge">{{.S.VaultBadge}}</span>
+		</a>
+		<nav class="portal-nav-links" aria-label="{{.S.NavLabel}}">
+			<a href="/scan" class="btn btn-outline-secondary btn-sm">{{.S.NavScanner}}</a>
+			<a href="/" class="btn btn-outline-secondary btn-sm">{{.S.BackToDashboard}}</a>
+			<button type="button" class="theme-toggle" id="themeToggleBtn" aria-label="{{.S.ToggleTheme}}" title="{{.S.ToggleTheme}}">
+				<svg width="15" height="15" fill="currentColor" aria-hidden="true" viewBox="0 0 16 16"><path d="M6 .278a.768.768 0 0 1 .08.858 7.208 7.208 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.349 8.349 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.752.752 0 0 1 6 .278z"/></svg>
+			</button>
+		</nav>
+	</header>
+
+	<main class="portal-container">
+		<section class="portal-card text-center" id="heroStatusCard">
+			<div id="statusIcon" class="mb-3">
+				<svg width="48" height="48" fill="currentColor" class="text-muted" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1a2 2 0 0 1 2 2v4H6V3a2 2 0 0 1 2-2zm3 6V3a3 3 0 0 0-6 0v4a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z"/></svg>
+			</div>
+			<h1 class="h4 fw-bold mb-1" id="statusTitle">{{.S.VaultChecking}}</h1>
+			<p class="text-muted small mb-3">{{.S.VaultSubDesc}}</p>
+			<span class="status-badge status-badge-muted" id="statusBadge">{{.S.VaultLoading}}</span>
+		</section>
+
+		<section class="portal-card" id="setupCard" style="display:none;">
+			<h2 class="h5 fw-bold mb-1">{{.S.VaultSetupHeading}}</h2>
+			<p class="text-muted small mb-4">{{.S.VaultSetupDesc}}</p>
+			<form id="setupForm">
+				<div class="mb-3">
+					<label class="form-label fw-semibold" for="setupPass">{{.S.VaultMasterPass}}</label>
+					<input type="password" class="form-control" id="setupPass" required minlength="8" autocomplete="new-password" placeholder="{{.S.VaultPassPlaceholder}}">
+					<div class="strength-track mt-2"><div class="strength-fill" id="setupStrengthFill"></div></div>
+					<div class="small text-muted mt-1" id="setupStrengthText"></div>
+				</div>
+				<div class="mb-3">
+					<label class="form-label fw-semibold" for="setupPassConfirm">{{.S.VaultConfirmPass}}</label>
+					<input type="password" class="form-control" id="setupPassConfirm" required minlength="8" autocomplete="new-password" placeholder="{{.S.VaultPassPlaceholder}}">
+				</div>
+				<div class="mb-4">
+					<label class="form-label fw-semibold" for="autoLockSelect">{{.S.VaultAutoLock}}</label>
+					<select class="form-select" id="autoLockSelect">
+						<option value="15">{{.S.VaultAutoLock15}}</option>
+						<option value="30" selected>{{.S.VaultAutoLock30}}</option>
+						<option value="60">{{.S.VaultAutoLock60}}</option>
+						<option value="240">{{.S.VaultAutoLock240}}</option>
+						<option value="0">{{.S.VaultAutoLockOff}}</option>
+					</select>
+				</div>
+				<button type="submit" class="btn btn-primary w-100 py-2" id="setupSubmitBtn">{{.S.VaultSetupBtn}}</button>
+			</form>
+		</section>
+
+		<section class="portal-card" id="unlockCard" style="display:none;">
+			<h2 class="h5 fw-bold mb-1">{{.S.VaultUnlockHeading}}</h2>
+			<p class="text-muted small mb-4">{{.S.VaultUnlockDesc}}</p>
+			<form id="unlockForm">
+				<div class="mb-3">
+					<label class="form-label fw-semibold" for="unlockPass">{{.S.VaultMasterPass}}</label>
+					<input type="password" class="form-control" id="unlockPass" required autofocus autocomplete="current-password" placeholder="{{.S.VaultMasterPass}}">
+				</div>
+				<button type="submit" class="btn btn-primary w-100 py-2 mb-3" id="unlockSubmitBtn">{{.S.VaultUnlockBtn}}</button>
+			</form>
+			<div class="text-center">
+				<button type="button" class="btn btn-link text-decoration-none small text-muted" id="btnShowRecovery">{{.S.VaultForgotPass}}</button>
+			</div>
+		</section>
+
+		<section class="portal-card" id="unlockedCard" style="display:none;">
+			<div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
+				<div>
+					<h2 class="h5 fw-bold mb-1">{{.S.VaultActiveHeading}}</h2>
+					<div class="small text-muted" id="unlockedDocCount">0 {{.S.VaultDocsProtected}}</div>
+				</div>
+				<button type="button" class="btn btn-outline-danger btn-sm" id="lockNowBtn">{{.S.VaultLockNow}}</button>
+			</div>
+
+			<div class="portal-subtle-box mb-4" id="autoLockTimerBox">
+				<div class="d-flex align-items-center justify-content-between small mb-2">
+					<span>{{.S.VaultAutoLockIn}} <strong id="countdownText">--:--</strong></span>
+					<span class="text-muted">AES-256-GCM</span>
+				</div>
+				<div class="countdown-track"><div class="countdown-fill" id="countdownFill" style="width:100%;"></div></div>
+			</div>
+
+			<h3 class="h6 fw-bold mb-3">{{.S.VaultSecControls}}</h3>
+			<div class="d-grid gap-2">
+				<button type="button" class="btn btn-outline-secondary text-start p-3" id="btnChangePass">
+					<div class="fw-semibold">{{.S.VaultChangePass}}</div>
+					<div class="small text-muted">{{.S.VaultChangePassDesc}}</div>
+				</button>
+				<button type="button" class="btn btn-outline-secondary text-start p-3" id="btnRotateKey">
+					<div class="fw-semibold">{{.S.VaultRotateKey}}</div>
+					<div class="small text-muted">{{.S.VaultRotateKeyDesc}}</div>
+				</button>
+			</div>
+
+			<form id="changePassForm" class="portal-subtle-box mt-3" style="display:none;">
+				<div class="fw-semibold mb-2">{{.S.VaultChangePass}}</div>
+				<div class="mb-2">
+					<label class="form-label small" for="oldMasterPassInput">{{.S.VaultCurrentPass}}</label>
+					<input type="password" class="form-control form-control-sm" id="oldMasterPassInput" required autocomplete="current-password">
+				</div>
+				<div class="mb-3">
+					<label class="form-label small" for="newMasterPassInput">{{.S.VaultNewPass}}</label>
+					<input type="password" class="form-control form-control-sm" id="newMasterPassInput" required minlength="8" autocomplete="new-password">
+				</div>
+				<div class="d-flex gap-2">
+					<button type="submit" class="btn btn-sm btn-primary">{{.S.VaultSavePass}}</button>
+					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelChangePass">{{.S.VaultCancel}}</button>
+				</div>
+			</form>
+
+			<form id="rotateKeyForm" class="portal-subtle-box mt-3 border-warning" style="display:none;">
+				<div class="fw-semibold text-warning-accessible mb-1">{{.S.VaultRotateKey}}</div>
+				<p class="small text-muted mb-2">{{.S.VaultRotateKeyDesc}}</p>
+				<div class="mb-3">
+					<label class="form-label small" for="rotateMasterPassInput">{{.S.VaultCurrentPass}}</label>
+					<input type="password" class="form-control form-control-sm" id="rotateMasterPassInput" required autocomplete="current-password">
+				</div>
+				<div class="d-flex gap-2">
+					<button type="submit" class="btn btn-sm btn-warning" id="rotateSubmitBtn">{{.S.VaultConfirmRotate}}</button>
+					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelRotateKey">{{.S.VaultCancel}}</button>
+				</div>
+			</form>
+		</section>
+
+		<section class="portal-card" id="recoveryCard" style="display:none;">
+			<div class="d-flex align-items-center justify-content-between mb-3">
+				<h2 class="h5 fw-bold mb-0 text-danger">{{.S.VaultRecoveryHeading}}</h2>
+				<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelRecovery">{{.S.VaultCancel}}</button>
+			</div>
+			<p class="text-muted small mb-4">{{.S.VaultRecoveryDesc}}</p>
+			<form id="recoveryForm">
+				<div class="mb-3">
+					<label class="form-label fw-semibold" for="recKeyInput">{{.S.VaultRecoveryKey}}</label>
+					<input type="text" class="form-control code-input" id="recKeyInput" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+				</div>
+				<div class="mb-4">
+					<label class="form-label fw-semibold" for="newMasterPass">{{.S.VaultNewPass}}</label>
+					<input type="password" class="form-control" id="newMasterPass" required minlength="8" autocomplete="new-password" placeholder="{{.S.VaultPassPlaceholder}}">
+				</div>
+				<button type="submit" class="btn btn-danger w-100 py-2" id="recoverSubmitBtn">{{.S.VaultRecoverBtn}}</button>
+			</form>
+		</section>
+
+		<section class="portal-card portal-card-warning" id="recoveryKeyModalCard" style="display:none;" tabindex="-1" role="region" aria-label="{{.S.VaultRecCreatedTitle}}">
+			<h2 class="h5 fw-bold text-warning-accessible mb-2">{{.S.VaultRecCreatedTitle}}</h2>
+			<p class="small text-muted mb-3">{{.S.VaultRecCreatedDesc}}</p>
+			<div class="recovery-box mb-3" id="displayRecoveryKey">XXXX-XXXX-XXXX</div>
+			<div class="form-check mb-3">
+				<input class="form-check-input" type="checkbox" id="recKeySavedCheck">
+				<label class="form-check-label small" for="recKeySavedCheck">{{.S.VaultRecConfirmCheck}}</label>
+			</div>
+			<div class="d-flex flex-wrap gap-2">
+				<button type="button" class="btn btn-primary flex-grow-1" id="btnCopyRecKey">{{.S.VaultCopyKey}}</button>
+				<button type="button" class="btn btn-outline-secondary" id="btnDownloadRecKey">{{.S.VaultDownloadKit}}</button>
+				<button type="button" class="btn btn-outline-secondary" id="btnDismissRecKey" disabled>{{.S.VaultContinue}}</button>
+			</div>
+		</section>
+	</main>
+
+	<div class="portal-toast" id="toastNotice" role="status" aria-live="polite"></div>
+
+	<script>
+		const I18N = {
+			unconfigured: {{.S.VaultUnconfigured}},
+			locked: {{.S.VaultLocked}},
+			unlocked: {{.S.VaultUnlocked}},
+			docsProtected: {{.S.VaultDocsProtected}},
+			strengthLabel: {{.S.VaultStrengthLabel}},
+			strengthWeak: {{.S.VaultStrengthWeak}},
+			strengthFair: {{.S.VaultStrengthFair}},
+			strengthStrong: {{.S.VaultStrengthStrong}},
+			passMismatch: {{.S.VaultPassMismatch}},
+			copied: {{.S.VaultCopiedToast}},
+			copyFail: {{.S.VaultCopyFailToast}},
+			kitDownloaded: {{.S.VaultKitDownloaded}},
+			lockedToast: {{.S.VaultLockedToast}},
+			unlockedToast: {{.S.VaultUnlockedToast}},
+			passUpdated: {{.S.VaultPassUpdated}},
+			keyRotated: {{.S.VaultKeyRotated}},
+			errGeneric: {{.S.VaultErrorGeneric}}
+		};
+
+		let remainingSeconds = 0;
+		let initialSeconds = 1;
+		let countdownTimer = null;
+
+		function formatTime(sec) {
+			if (sec <= 0) return '00:00';
+			const m = Math.floor(sec / 60);
+			const s = sec % 60;
+			return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+		}
+
+		function startCountdown(sec) {
+			clearInterval(countdownTimer);
+			remainingSeconds = sec;
+			initialSeconds = Math.max(sec, 1);
+			const box = document.getElementById('autoLockTimerBox');
+			const text = document.getElementById('countdownText');
+			const fill = document.getElementById('countdownFill');
+			if (sec <= 0) {
+				box.style.display = 'none';
+				return;
+			}
+			box.style.display = 'block';
+			text.textContent = formatTime(remainingSeconds);
+			fill.style.width = '100%';
+			countdownTimer = setInterval(() => {
+				remainingSeconds--;
+				if (remainingSeconds <= 0) {
+					clearInterval(countdownTimer);
+					text.textContent = '00:00';
+					fill.style.width = '0%';
+					refreshStatus();
+				} else {
+					text.textContent = formatTime(remainingSeconds);
+					fill.style.width = Math.max(0, (remainingSeconds / initialSeconds) * 100) + '%';
+				}
+			}, 1000);
+		}
+
+		function showRecoveryKey(key) {
+			document.getElementById('displayRecoveryKey').textContent = key;
+			document.getElementById('recKeySavedCheck').checked = false;
+			document.getElementById('btnDismissRecKey').disabled = true;
+			const card = document.getElementById('recoveryKeyModalCard');
+			card.style.display = 'block';
+			card.focus();
+		}
+
+		async function refreshStatus() {
+			try {
+				const res = await fetch('/api/vault/status/');
+				if (!res.ok) throw new Error('status');
+				const st = await res.json();
+				const badge = document.getElementById('statusBadge');
+				const title = document.getElementById('statusTitle');
+				const setupCard = document.getElementById('setupCard');
+				const unlockCard = document.getElementById('unlockCard');
+				const unlockedCard = document.getElementById('unlockedCard');
+				const recoveryCard = document.getElementById('recoveryCard');
+
+				if (!st.enabled) {
+					title.textContent = I18N.unconfigured;
+					badge.className = 'status-badge status-badge-muted';
+					badge.textContent = I18N.unconfigured;
+					setupCard.style.display = 'block';
+					unlockCard.style.display = 'none';
+					unlockedCard.style.display = 'none';
+					recoveryCard.style.display = 'none';
+					clearInterval(countdownTimer);
+				} else if (!st.unlocked) {
+					title.textContent = I18N.locked;
+					badge.className = 'status-badge status-badge-danger';
+					badge.textContent = I18N.locked;
+					setupCard.style.display = 'none';
+					unlockCard.style.display = 'block';
+					unlockedCard.style.display = 'none';
+					recoveryCard.style.display = 'none';
+					clearInterval(countdownTimer);
+				} else {
+					title.textContent = I18N.unlocked;
+					badge.className = 'status-badge status-badge-success';
+					badge.textContent = I18N.unlocked;
+					setupCard.style.display = 'none';
+					unlockCard.style.display = 'none';
+					unlockedCard.style.display = 'block';
+					recoveryCard.style.display = 'none';
+					document.getElementById('unlockedDocCount').textContent = (st.vault_documents_count || 0) + ' ' + I18N.docsProtected;
+					startCountdown(st.expires_in_seconds || 0);
+				}
+			} catch (_) {
+				window.PaperlessPortal.showToast(I18N.errGeneric, true);
+			}
+		}
+
+		// Password strength meter
+		document.getElementById('setupPass').addEventListener('input', (e) => {
+			const v = e.target.value;
+			let score = 0;
+			if (v.length >= 8) score++;
+			if (v.length >= 12) score++;
+			if (/[A-Z]/.test(v) && /[a-z]/.test(v)) score++;
+			if (/\d/.test(v)) score++;
+			if (/[^A-Za-z0-9]/.test(v)) score++;
+			const fill = document.getElementById('setupStrengthFill');
+			const txt = document.getElementById('setupStrengthText');
+			if (!v) { fill.style.width = '0%'; txt.textContent = ''; return; }
+			if (score <= 2) {
+				fill.style.width = '33%'; fill.style.backgroundColor = 'var(--danger-color)';
+				txt.textContent = I18N.strengthLabel + ' ' + I18N.strengthWeak;
+			} else if (score <= 3) {
+				fill.style.width = '66%'; fill.style.backgroundColor = 'var(--warning-color)';
+				txt.textContent = I18N.strengthLabel + ' ' + I18N.strengthFair;
+			} else {
+				fill.style.width = '100%'; fill.style.backgroundColor = 'var(--success-color)';
+				txt.textContent = I18N.strengthLabel + ' ' + I18N.strengthStrong;
+			}
+		});
+
+		document.getElementById('setupForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const p1 = document.getElementById('setupPass').value;
+			const p2 = document.getElementById('setupPassConfirm').value;
+			if (p1 !== p2) return window.PaperlessPortal.showToast(I18N.passMismatch, true);
+			const res = await fetch('/api/vault/setup/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({ master_password: p1, auto_lock_minutes: parseInt(document.getElementById('autoLockSelect').value, 10) })
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return window.PaperlessPortal.showToast(data.detail || I18N.errGeneric, true);
+			showRecoveryKey(data.recovery_key);
+			refreshStatus();
+		});
+
+		document.getElementById('unlockForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const btn = document.getElementById('unlockSubmitBtn');
+			btn.disabled = true;
+			const res = await fetch('/api/vault/unlock/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({ master_password: document.getElementById('unlockPass').value })
+			});
+			btn.disabled = false;
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return window.PaperlessPortal.showToast(data.detail || I18N.errGeneric, true);
+			document.getElementById('unlockPass').value = '';
+			window.PaperlessPortal.showToast(I18N.unlockedToast, false);
+			refreshStatus();
+		});
+
+		document.getElementById('lockNowBtn').addEventListener('click', async () => {
+			await fetch('/api/vault/lock/', { method: 'POST', headers: window.PaperlessPortal.postHeaders() });
+			window.PaperlessPortal.showToast(I18N.lockedToast, false);
+			refreshStatus();
+		});
+
+		document.getElementById('btnShowRecovery').addEventListener('click', () => {
+			document.getElementById('unlockCard').style.display = 'none';
+			document.getElementById('recoveryCard').style.display = 'block';
+		});
+		document.getElementById('btnCancelRecovery').addEventListener('click', () => refreshStatus());
+
+		document.getElementById('btnChangePass').addEventListener('click', () => {
+			document.getElementById('changePassForm').style.display = 'block';
+			document.getElementById('rotateKeyForm').style.display = 'none';
+		});
+		document.getElementById('btnCancelChangePass').addEventListener('click', () => {
+			document.getElementById('changePassForm').style.display = 'none';
+		});
+		document.getElementById('btnRotateKey').addEventListener('click', () => {
+			document.getElementById('rotateKeyForm').style.display = 'block';
+			document.getElementById('changePassForm').style.display = 'none';
+		});
+		document.getElementById('btnCancelRotateKey').addEventListener('click', () => {
+			document.getElementById('rotateKeyForm').style.display = 'none';
+		});
+
+		document.getElementById('changePassForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const res = await fetch('/api/vault/change_password/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({
+					old_master_password: document.getElementById('oldMasterPassInput').value,
+					new_master_password: document.getElementById('newMasterPassInput').value
+				})
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return window.PaperlessPortal.showToast(data.detail || I18N.errGeneric, true);
+			document.getElementById('changePassForm').reset();
+			document.getElementById('changePassForm').style.display = 'none';
+			window.PaperlessPortal.showToast(I18N.passUpdated, false);
+		});
+
+		document.getElementById('rotateKeyForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const btn = document.getElementById('rotateSubmitBtn');
+			btn.disabled = true;
+			const res = await fetch('/api/vault/rotate_key/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({ master_password: document.getElementById('rotateMasterPassInput').value })
+			});
+			btn.disabled = false;
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return window.PaperlessPortal.showToast(data.detail || I18N.errGeneric, true);
+			document.getElementById('rotateKeyForm').reset();
+			document.getElementById('rotateKeyForm').style.display = 'none';
+			window.PaperlessPortal.showToast(I18N.keyRotated, false);
+			if (data.recovery_key) showRecoveryKey(data.recovery_key);
+		});
+
+		document.getElementById('recoveryForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const res = await fetch('/api/vault/recover/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({
+					recovery_key: document.getElementById('recKeyInput').value.trim(),
+					new_master_password: document.getElementById('newMasterPass').value
+				})
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return window.PaperlessPortal.showToast(data.detail || I18N.errGeneric, true);
+			document.getElementById('recoveryForm').reset();
+			window.PaperlessPortal.showToast(I18N.unlockedToast, false);
+			refreshStatus();
+		});
+
+		document.getElementById('recKeySavedCheck').addEventListener('change', (e) => {
+			document.getElementById('btnDismissRecKey').disabled = !e.target.checked;
+		});
+		document.getElementById('btnCopyRecKey').addEventListener('click', () => {
+			window.PaperlessPortal.copyText(document.getElementById('displayRecoveryKey').textContent, I18N.copied, I18N.copyFail);
+		});
+		document.getElementById('btnDownloadRecKey').addEventListener('click', () => {
+			const key = document.getElementById('displayRecoveryKey').textContent;
+			const blob = new Blob(['Paperless-go Vault Emergency Recovery Kit\n\nRecovery Key:\n' + key + '\n\nStore this offline in a safe location.\n'], { type: 'text/plain;charset=utf-8' });
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'paperless-vault-recovery-kit.txt';
+			a.click();
+			URL.revokeObjectURL(a.href);
+			window.PaperlessPortal.showToast(I18N.kitDownloaded, false);
+		});
+		document.getElementById('btnDismissRecKey').addEventListener('click', () => {
+			document.getElementById('recoveryKeyModalCard').style.display = 'none';
+		});
+
+		refreshStatus();
+	</script>
+</body>
+</html>

@@ -1,10 +1,9 @@
-package api
+﻿package api
 
 import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net"
 	"net/http"
 	"os"
@@ -252,7 +251,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPost {
 		if allowed, remaining := h.rateLimiter.Allow(clientIP); !allowed {
-			h.renderLoginForm(w, fmt.Sprintf("Too many failed login attempts. Please wait %d seconds.", int(remaining.Seconds())), next, false, "", "", false)
+			h.renderLoginFormWithReq(w, r, fmt.Sprintf("Too many failed login attempts. Please wait %d seconds.", int(remaining.Seconds())), next, false, "", "", false)
 			return
 		}
 
@@ -279,7 +278,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 			}
 			h.mu.Unlock()
 			if !ok {
-				h.renderLoginForm(w, "Two-factor challenge expired. Please sign in again.", next, false, "", "", false)
+				h.renderLoginFormWithReq(w, r, "Two-factor challenge expired. Please sign in again.", next, false, "", "", false)
 				return
 			}
 			err := h.db.QueryRow(`
@@ -287,7 +286,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 				FROM users WHERE id = ? AND is_active = 1
 			`, ch.UserID).Scan(&id, &hash, &token, &isMfa, &totpSecret, &recoveryJSON)
 			if err != nil {
-				h.renderLoginForm(w, "Account unavailable.", next, false, "", "", false)
+				h.renderLoginFormWithReq(w, r, "Account unavailable.", next, false, "", "", false)
 				return
 			}
 			username = ch.Username
@@ -303,7 +302,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 					auth.DummyBcryptCompare(password)
 				}
 				h.rateLimiter.RecordFailure(clientIP)
-				h.renderLoginForm(w, "The username and/or password you specified are not correct.", next, false, "", "", false)
+				h.renderLoginFormWithReq(w, r, "The username and/or password you specified are not correct.", next, false, "", "", false)
 				return
 			}
 		}
@@ -321,7 +320,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 					ExpiresAt: time.Now().Add(5 * time.Minute),
 				})
 				h.mu.Unlock()
-				h.renderLoginForm(w, "", next, true, username, challengeToken, remember)
+				h.renderLoginFormWithReq(w, r, "", next, true, username, challengeToken, remember)
 				return
 			}
 
@@ -343,7 +342,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 						if ch.Attempts >= maxMFAChallengeAttempts {
 							delete(h.mfaChallenges, mfaToken)
 							h.mu.Unlock()
-							h.renderLoginForm(w, "Too many invalid two-factor attempts. Please sign in again.", next, false, "", "", false)
+							h.renderLoginFormWithReq(w, r, "Too many invalid two-factor attempts. Please sign in again.", next, false, "", "", false)
 							return
 						}
 						h.mfaChallenges[mfaToken] = ch
@@ -361,7 +360,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 					})
 					h.mu.Unlock()
 				}
-				h.renderLoginForm(w, "Invalid two-factor authentication code. Please try again.", next, true, username, mfaToken, remember)
+				h.renderLoginFormWithReq(w, r, "Invalid two-factor authentication code. Please try again.", next, true, username, mfaToken, remember)
 				return
 			}
 			if mfaToken != "" {
@@ -413,343 +412,41 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.renderLoginForm(w, "", next, false, "", "", true)
+	h.renderLoginFormWithReq(w, r, "", next, false, "", "", true)
 }
 
 func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next string, is2FA bool, username, mfaToken string, remember bool) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
+	h.renderLoginFormWithReq(w, nil, errorMsg, next, is2FA, username, mfaToken, remember)
+}
 
-	errorHtml := ""
-	if errorMsg != "" {
-		errorHtml = fmt.Sprintf(`
-		<div class="alert alert-danger d-flex align-items-center mb-3" role="alert">
-			<svg class="bi flex-shrink-0 me-2" width="18" height="18" fill="currentColor" viewBox="0 0 16 16"><path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"/><path d="M7.002 11a1 1 0 1 1 2 0 1 1 0 0 1-2 0zM7.1 4.995a.905.905 0 1 1 1.8 0l-.35 3.507a.552.552 0 0 1-1.1 0z"/></svg>
-			<div>%s</div>
-		</div>`, html.EscapeString(errorMsg))
+func (h *AuthHandler) renderLoginFormWithReq(w http.ResponseWriter, r *http.Request, errorMsg, next string, is2FA bool, username, mfaToken string, remember bool) {
+	ps := getPortalStrings(r)
+	oidcEnabled := h.oidcClient != nil && h.oidcClient.IsEnabled()
+	oidcProvider := ""
+	if oidcEnabled {
+		oidcProvider = h.oidcClient.ProviderName()
 	}
-
-	formContent := ""
-	if is2FA {
-		formContent = fmt.Sprintf(`
-		<form method="POST" action="/accounts/login/?next=%s" id="loginForm">
-			<input type="hidden" name="login" value="%s">
-			<input type="hidden" name="mfa_token" value="%s">
-			<input type="hidden" name="remember" value="%t">
-
-			<div class="alert alert-info d-flex align-items-center mb-3" role="alert">
-				<div>Two-factor authentication is required for <strong>%s</strong>. Enter your 6-digit authenticator code or recovery code.</div>
-			</div>
-
-			%s
-
-			<div class="form-floating mb-3">
-				<input type="text" class="form-control" id="id_code" name="code" placeholder="6-digit code or recovery code" required autofocus autocomplete="one-time-code" inputmode="text" maxlength="24">
-				<label for="id_code">Authentication / Recovery Code</label>
-			</div>
-
-			<button class="w-100 btn btn-primary mb-3" type="submit" id="submitBtn">
-				<span id="btnText">Verify & Sign in</span>
-			</button>
-
-			<div class="text-center">
-				<a href="/accounts/login/?next=%s" class="small text-muted text-decoration-none">&larr; Back to sign in</a>
-			</div>
-		</form>
-		`, html.EscapeString(next), html.EscapeString(username), html.EscapeString(mfaToken), remember, html.EscapeString(username), errorHtml, html.EscapeString(next))
-	} else {
-		rememberChecked := "checked"
-		if !remember {
-			rememberChecked = ""
-		}
-
-		ssoButtonHtml := ""
-		if h.oidcClient != nil && h.oidcClient.IsEnabled() {
-			ssoButtonHtml = fmt.Sprintf(`
-			<div class="d-grid mb-3">
-				<a href="/api/auth/oidc/login?next=%s" class="btn btn-outline-secondary d-flex align-items-center justify-content-center py-2 text-decoration-none">
-					<svg class="me-2" width="18" height="18" fill="currentColor" viewBox="0 0 16 16">
-						<path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm3.5 7.5a.5.5 0 0 1 0 1H5.707l2.147 2.146a.5.5 0 0 1-.708.708l-3-3a.5.5 0 0 1 0-.708l3-3a.5.5 0 1 1 .708.708L5.707 7.5H11.5z"/>
-					</svg>
-					<span>Sign in with %s (SSO)</span>
-				</a>
-			</div>
-			<div class="d-flex align-items-center my-3">
-				<hr class="flex-grow-1 my-0" style="border-color: var(--border-color);">
-				<span class="px-2 small text-muted">or continue with password</span>
-				<hr class="flex-grow-1 my-0" style="border-color: var(--border-color);">
-			</div>
-			`, html.EscapeString(next), html.EscapeString(h.oidcClient.ProviderName()))
-		}
-
-		formContent = fmt.Sprintf(`
-		%s
-		%s
-		<form method="POST" action="/accounts/login/?next=%s" id="loginForm">
-			<div class="form-floating mb-3">
-				<input type="text" class="form-control" id="id_login" name="login" placeholder="Username" required autofocus autocomplete="username">
-				<label for="id_login">Username</label>
-			</div>
-
-			<div class="form-floating mb-2 position-relative">
-				<input type="password" class="form-control" id="id_password" name="password" placeholder="Password" required autocomplete="current-password">
-				<label for="id_password">Password</label>
-				<button type="button" class="toggle-pwd" id="togglePasswordBtn" title="Toggle password visibility" aria-label="Toggle password visibility">
-					<svg id="eyeIcon" width="18" height="18" fill="currentColor" viewBox="0 0 16 16">
-						<path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
-						<path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"/>
-					</svg>
-					<svg id="eyeSlashIcon" width="18" height="18" fill="currentColor" viewBox="0 0 16 16" style="display:none;">
-						<path d="M13.359 11.238C15.06 9.72 16 8 16 8s-3-5.5-8-5.5a7.028 7.028 0 0 0-2.79.588l.77.771A5.944 5.944 0 0 1 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.134 13.134 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755-.165.165-.337.328-.517.486l.708.709z"/>
-						<path d="M11.297 9.176a3.5 3.5 0 0 0-4.474-4.474l.823.823a2.5 2.5 0 0 1 2.829 2.829l.822.822zm-2.943 1.299.822.822a3.5 3.5 0 0 1-4.474-4.474l.823.823a2.5 2.5 0 0 0 2.829 2.829z"/>
-						<path d="M3.35 5.47c-.18.16-.353.322-.518.487A13.134 13.134 0 0 0 1.172 8l.195.288c.335.48.83 1.12 1.465 1.755C4.121 11.332 5.881 12.5 8 12.5c.716 0 1.39-.133 2.02-.36l.77.772A7.029 7.029 0 0 1 8 13.5C3 13.5 0 8 0 8s.939-1.721 2.641-3.238l.708.709zm10.296 8.884-12-12 .708-.708 12 12-.708.708z"/>
-					</svg>
-				</button>
-			</div>
-
-			<div id="capsLockWarning" class="caps-warning mb-2">
-				&#9888; Warning: Caps Lock is ON
-			</div>
-
-			<div class="form-check mb-3 text-start">
-				<input class="form-check-input" type="checkbox" name="remember" id="id_remember" value="remember-me" %s>
-				<label class="form-check-label small" for="id_remember" style="color: var(--text-muted); cursor: pointer;">
-					Remember me on this browser
-				</label>
-			</div>
-
-			<button class="w-100 btn btn-primary" type="submit" id="submitBtn">
-				<span id="btnText">Sign in</span>
-			</button>
-		</form>
-		`, errorHtml, ssoButtonHtml, html.EscapeString(next), rememberChecked)
-	}
-
-	htmlContent := fmt.Sprintf(`<!doctype html>
-<html lang="en">
-<head>
-	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
-	<title>Sign in - Paperless-ngx</title>
-	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
-	<link rel="stylesheet" href="/static/bootstrap.min.css">
-	<link rel="stylesheet" href="/static/portals.css">
-	<style>
-		:root {
-			--bg-app: #f4f6f8;
-			--bg-card: #ffffff;
-			--text-main: #212529;
-			--text-muted: #6c757d;
-			--border-color: #dee2e6;
-			--primary-color: #17541f;
-			--primary-hover: #124018;
-			--primary-focus-shadow: rgba(23, 84, 31, 0.25);
-			--input-bg: #ffffff;
-		}
-		@media (prefers-color-scheme: dark) {
-			:root {
-				--bg-app: #121315;
-				--bg-card: #242529;
-				--text-main: #e2e8f0;
-				--text-muted: #cbd5e1;
-				--bs-secondary-color: #cbd5e1;
-				--bs-body-color: #e2e8f0;
-				--bs-body-bg: #121315;
-				--border-color: #34373d;
-				--warning-text: #fbbf24;
-				--primary-color: #1f7a2d;
-				--primary-hover: #279939;
-				--primary-focus-shadow: rgba(31, 122, 45, 0.35);
-				--input-bg: #1c1d21;
-			}
-		}
-		@media (prefers-reduced-motion: reduce) {
-			*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-		}
-		html, body {
-			height: 100%%;
-			margin: 0;
-			background-color: var(--bg-app);
-			color: var(--text-main);
-			font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-			transition: background-color 0.2s ease, color 0.2s ease;
-		}
-		body {
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			padding: 20px;
-		}
-		.card-login {
-			width: 100%%;
-			max-width: 400px;
-			background: var(--bg-card);
-			border: 1px solid var(--border-color);
-			border-radius: 12px;
-			padding: 2.25rem;
-			box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
-			animation: fadeIn 0.25s ease-out;
-		}
-		@keyframes fadeIn {
-			from { opacity: 0; transform: translateY(-8px); }
-			to { opacity: 1; transform: translateY(0); }
-		}
-		@media (prefers-reduced-motion: reduce) {
-			.card-login { animation: none; }
-		}
-		.logo-wrap {
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			gap: 12px;
-			margin-bottom: 1.5rem;
-		}
-		.logo-title {
-			color: var(--primary-color);
-			font-weight: 700;
-			font-size: 1.6rem;
-			letter-spacing: -0.5px;
-			margin: 0;
-		}
-		.form-control {
-			background-color: var(--input-bg);
-			border-color: var(--border-color);
-			color: var(--text-main);
-		}
-		.form-control:focus {
-			background-color: var(--input-bg);
-			color: var(--text-main);
-			border-color: var(--primary-color);
-			box-shadow: 0 0 0 0.25rem var(--primary-focus-shadow);
-		}
-		.form-floating label {
-			color: var(--text-muted);
-		}
-		.form-floating > .form-control:focus ~ label,
-		.form-floating > .form-control:not(:placeholder-shown) ~ label {
-			color: var(--text-muted);
-		}
-		.btn-primary {
-			background-color: var(--primary-color);
-			border-color: var(--primary-color);
-			font-weight: 600;
-			padding: 0.75rem 1rem;
-			border-radius: 8px;
-			transition: background-color 0.15s ease-in-out, border-color 0.15s ease-in-out;
-		}
-		.btn-primary:hover, .btn-primary:active, .btn-primary:focus {
-			background-color: var(--primary-hover) !important;
-			border-color: var(--primary-hover) !important;
-		}
-		.toggle-pwd {
-			position: absolute;
-			right: 12px;
-			top: 50%%;
-			transform: translateY(-50%%);
-			background: none;
-			border: none;
-			color: var(--text-muted);
-			cursor: pointer;
-			padding: 4px;
-			z-index: 10;
-		}
-		.toggle-pwd:hover {
-			color: var(--text-main);
-		}
-		.toggle-pwd:focus-visible {
-			outline: 2px solid var(--primary-color);
-			outline-offset: 2px;
-			border-radius: 4px;
-		}
-		.caps-warning {
-			display: none;
-			font-size: 0.82rem;
-			color: var(--warning-text, #92400e);
-			margin-top: 4px;
-		}
-		.form-check-input:checked {
-			background-color: var(--primary-color);
-			border-color: var(--primary-color);
-		}
-	</style>
-</head>
-<body>
-	<main class="card-login">
-		<div class="logo-wrap">
-			<svg width="40" height="40" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-				<rect width="48" height="48" rx="10" fill="var(--primary-color)"/>
-				<path d="M14 12C14 10.8954 14.8954 10 16 10H26L34 18V36C34 37.1046 33.1046 38 32 38H16C14.8954 38 14 37.1046 14 36V12Z" fill="white" fill-opacity="0.95"/>
-				<path d="M26 10V18H34L26 10Z" fill="white" fill-opacity="0.6"/>
-				<path d="M19 24H29" stroke="var(--primary-color)" stroke-width="2.2" stroke-linecap="round"/>
-				<path d="M19 29H29" stroke="var(--primary-color)" stroke-width="2.2" stroke-linecap="round"/>
-				<path d="M19 34H25" stroke="var(--primary-color)" stroke-width="2.2" stroke-linecap="round"/>
-			</svg>
-			<div>
-				<h1 class="logo-title">Paperless-ngx</h1>
-				<small class="text-muted d-block" style="font-size: 0.8rem; margin-top: -2px;">High-Performance Go Backend</small>
-			</div>
-		</div>
-
-		%s
-
-		<footer class="mt-4 pt-3 text-center border-top" style="border-color: var(--border-color) !important;">
-			<small class="text-muted">Protected Document Management</small>
-		</footer>
-	</main>
-
-	<script>
-		const pwdInput = document.getElementById('id_password');
-		const toggleBtn = document.getElementById('togglePasswordBtn');
-		const eyeIcon = document.getElementById('eyeIcon');
-		const eyeSlashIcon = document.getElementById('eyeSlashIcon');
-		const capsWarning = document.getElementById('capsLockWarning');
-		const form = document.getElementById('loginForm');
-		const submitBtn = document.getElementById('submitBtn');
-		const btnText = document.getElementById('btnText');
-
-		if (toggleBtn && pwdInput) {
-			toggleBtn.addEventListener('click', () => {
-				if (pwdInput.type === 'password') {
-					pwdInput.type = 'text';
-					eyeIcon.style.display = 'none';
-					eyeSlashIcon.style.display = 'block';
-				} else {
-					pwdInput.type = 'password';
-					eyeIcon.style.display = 'block';
-					eyeSlashIcon.style.display = 'none';
-				}
-			});
-
-			pwdInput.addEventListener('keyup', (e) => {
-				if (e.getModifierState && e.getModifierState('CapsLock')) {
-					capsWarning.style.display = 'block';
-				} else {
-					capsWarning.style.display = 'none';
-				}
-			});
-		}
-
-		const codeInput = document.getElementById('id_code');
-		if (codeInput) {
-			codeInput.addEventListener('input', () => {
-				codeInput.value = codeInput.value.replace(/\s+/g, '');
-			});
-		}
-
-		if (form && submitBtn) {
-			form.addEventListener('submit', () => {
-				submitBtn.disabled = true;
-				if (btnText) {
-					btnText.textContent = 'Verifying...';
-				}
-			});
-		}
-	</script>
-</body>
-</html>`, formContent)
-
-	_, _ = w.Write([]byte(htmlContent))
+	renderPortalTemplate(w, http.StatusOK, "login.html", struct {
+		S            PortalStrings
+		ErrorMsg     string
+		Next         string
+		Is2FA        bool
+		Username     string
+		MFAToken     string
+		Remember     bool
+		OIDCEnabled  bool
+		OIDCProvider string
+	}{
+		S:            ps,
+		ErrorMsg:     errorMsg,
+		Next:         next,
+		Is2FA:        is2FA,
+		Username:     username,
+		MFAToken:     mfaToken,
+		Remember:     remember,
+		OIDCEnabled:  oidcEnabled,
+		OIDCProvider: oidcProvider,
+	})
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {

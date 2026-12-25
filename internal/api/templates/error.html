@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="{{.S.HTMLLang}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{.Heading}} - Paperless-ngx</title>
+	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
+	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
+	<script src="/static/portals.js"></script>
+</head>
+<body class="d-flex align-items-center justify-content-center p-3">
+	<main class="portal-card text-center mb-0" style="max-width: 440px; width: 100%;">
+		{{if .Code}}
+		<div class="display-3 fw-bold text-muted mb-2">{{.Code}}</div>
+		{{end}}
+		<h1 class="h4 fw-bold mb-2">{{.Heading}}</h1>
+		<p class="text-muted small mb-4">{{.Message}}</p>
+		{{if .ShowHomeButton}}
+		<a href="/" class="btn btn-primary px-4">{{.S.ReturnHome}}</a>
+		{{end}}
+	</main>
+</body>
+</html>

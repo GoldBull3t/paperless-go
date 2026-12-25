@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="{{.S.HTMLLang}}">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>{{.S.ScannerTitle}}</title>
+	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
+	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
+	<script src="/static/portals.js"></script>
+</head>
+<body>
+	<header class="portal-nav">
+		<a href="/" class="portal-brand">
+			<svg width="28" height="28" viewBox="0 0 48 48" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+				<rect width="48" height="48" rx="10" fill="var(--primary-color)"/>
+				<path d="M14 12C14 10.8954 14.8954 10 16 10H26L34 18V36C34 37.1046 33.1046 38 32 38H16C14.8954 38 14 37.1046 14 36V12Z" fill="white" fill-opacity="0.96"/>
+				<path d="M26 10V18H34L26 10Z" fill="white" fill-opacity="0.58"/>
+			</svg>
+			<span>Paperless-ngx</span>
+			<span class="portal-brand-badge">{{.S.ScannerBadge}}</span>
+		</a>
+		<nav class="portal-nav-links" aria-label="{{.S.NavLabel}}">
+			<a href="/vault" class="btn btn-outline-secondary btn-sm">{{.S.NavVault}}</a>
+			<a href="/" class="btn btn-outline-secondary btn-sm">{{.S.BackToDashboard}}</a>
+			<button type="button" class="theme-toggle" id="themeToggleBtn" aria-label="{{.S.ToggleTheme}}" title="{{.S.ToggleTheme}}">
+				<svg width="15" height="15" fill="currentColor" aria-hidden="true" viewBox="0 0 16 16"><path d="M6 .278a.768.768 0 0 1 .08.858 7.208 7.208 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.349 8.349 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.752.752 0 0 1 6 .278z"/></svg>
+			</button>
+		</nav>
+	</header>
+
+	<main class="portal-container">
+		<section class="portal-card">
+			<div class="d-flex align-items-start justify-content-between gap-2 flex-wrap mb-3">
+				<div>
+					<h1 class="h4 fw-bold mb-1">{{.S.ScannerHeading}}</h1>
+					<p class="text-muted small mb-0">{{.S.ScannerDesc}}</p>
+				</div>
+				<button type="button" class="btn btn-outline-secondary btn-sm" id="btnToggleAddScanner">{{.S.ScannerAddBtn}}</button>
+			</div>
+
+			<div class="portal-subtle-box mb-4" id="addScannerCard" style="display:none;">
+				<div class="d-flex align-items-center justify-content-between mb-2">
+					<h2 class="h6 fw-bold mb-0">{{.S.ScannerRegHeading}}</h2>
+					<button type="button" class="btn-close btn-sm" id="btnCloseAddScanner" aria-label="{{.S.ScannerClose}}"></button>
+				</div>
+				<p class="small text-muted mb-3">{{.S.ScannerRegDesc}}</p>
+				<div id="scannerFormAlert" class="alert alert-danger py-2 small mb-2" role="alert" style="display:none;"></div>
+				<div class="row g-2 mb-3">
+					<div class="col-sm-5">
+						<label class="visually-hidden" for="newScannerName">{{.S.ScannerNameLabel}}</label>
+						<input type="text" class="form-control form-control-sm" id="newScannerName" placeholder="{{.S.ScannerNameLabel}}">
+					</div>
+					<div class="col-sm-7">
+						<label class="visually-hidden" for="newScannerUrl">{{.S.ScannerURLLabel}}</label>
+						<input type="text" class="form-control form-control-sm" id="newScannerUrl" placeholder="{{.S.ScannerURLLabel}}">
+					</div>
+				</div>
+				<div class="d-flex gap-2">
+					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnTestScanner">{{.S.ScannerTestBtn}}</button>
+					<button type="button" class="btn btn-sm btn-primary" id="btnSaveScanner">{{.S.ScannerSaveBtn}}</button>
+				</div>
+			</div>
+
+			<form id="scanForm">
+				<div class="mb-3">
+					<label class="form-label fw-semibold" for="scannerSelect">{{.S.ScannerSelectLabel}}</label>
+					<select class="form-select" id="scannerSelect" required>
+						<option value="">{{.S.ScannerNoFound}}</option>
+					</select>
+				</div>
+
+				<div class="mb-3">
+					<div class="form-label fw-semibold small">{{.S.ScannerPresets}}</div>
+					<div class="preset-grid">
+						<button type="button" class="preset-chip active" data-res="300" data-color="BlackAndWhite1" data-source="Platen" data-duplex="false">{{.S.ScannerPresetDoc}}</button>
+						<button type="button" class="preset-chip" data-res="300" data-color="RGB24" data-source="Platen" data-duplex="false">{{.S.ScannerPresetInv}}</button>
+						<button type="button" class="preset-chip" data-res="600" data-color="RGB24" data-source="Platen" data-duplex="false">{{.S.ScannerPresetPhoto}}</button>
+						<button type="button" class="preset-chip" data-res="300" data-color="Grayscale8" data-source="Feeder" data-duplex="true">{{.S.ScannerPresetDup}}</button>
+					</div>
+				</div>
+
+				<div class="row g-3 mb-3">
+					<div class="col-sm-4">
+						<label class="form-label fw-semibold small" for="resolutionSelect">{{.S.ScannerResLabel}}</label>
+						<select class="form-select" id="resolutionSelect">
+							<option value="150">150 DPI</option>
+							<option value="200">200 DPI</option>
+							<option value="300" selected>300 DPI</option>
+							<option value="600">600 DPI</option>
+						</select>
+					</div>
+					<div class="col-sm-4">
+						<label class="form-label fw-semibold small" for="colorModeSelect">{{.S.ScannerColorLabel}}</label>
+						<select class="form-select" id="colorModeSelect">
+							<option value="BlackAndWhite1" selected>B&amp;W</option>
+							<option value="Grayscale8">Grayscale</option>
+							<option value="RGB24">Color (RGB)</option>
+						</select>
+					</div>
+					<div class="col-sm-4">
+						<label class="form-label fw-semibold small" for="sourceSelect">{{.S.ScannerSourceLabel}}</label>
+						<select class="form-select" id="sourceSelect">
+							<option value="Platen" selected>Platen</option>
+							<option value="Feeder">ADF Feeder</option>
+						</select>
+					</div>
+				</div>
+
+				<div class="form-check mb-3">
+					<input class="form-check-input" type="checkbox" id="duplexCheck">
+					<label class="form-check-label small" for="duplexCheck">{{.S.ScannerDuplexLabel}}</label>
+				</div>
+
+				<div class="mb-4">
+					<label class="form-label fw-semibold small" for="docNameInput">{{.S.ScannerDocName}}</label>
+					<input type="text" class="form-control" id="docNameInput" placeholder="scan.pdf">
+				</div>
+
+				<button type="submit" class="btn btn-primary w-100 py-2" id="startScanBtn">{{.S.ScannerStartBtn}}</button>
+			</form>
+
+			<div id="scanStatusBox" class="portal-subtle-box mt-3" role="status" aria-live="polite" style="display:none;"></div>
+		</section>
+	</main>
+
+	<div class="portal-toast" id="toastNotice" role="status" aria-live="polite"></div>
+
+	<script>
+		const I18N = {
+			noFound: {{.S.ScannerNoFound}},
+			starting: {{.S.ScannerStarting}},
+			startBtn: {{.S.ScannerStartBtn}},
+			queued: {{.S.ScannerJobQueued}},
+			done: {{.S.ScannerJobDone}},
+			failed: {{.S.ScannerJobFailed}},
+			openDoc: {{.S.ScannerOpenDoc}},
+			idle: {{.S.ScannerStatusIdle}}
+		};
+
+		const addCard = document.getElementById('addScannerCard');
+		const scannerSelect = document.getElementById('scannerSelect');
+		const formAlert = document.getElementById('scannerFormAlert');
+
+		function showFormErr(msg) {
+			formAlert.textContent = msg;
+			formAlert.style.display = 'block';
+		}
+		function clearFormErr() {
+			formAlert.textContent = '';
+			formAlert.style.display = 'none';
+		}
+
+		document.getElementById('btnToggleAddScanner').addEventListener('click', () => {
+			addCard.style.display = addCard.style.display === 'none' ? 'block' : 'none';
+		});
+		document.getElementById('btnCloseAddScanner').addEventListener('click', () => {
+			addCard.style.display = 'none';
+			clearFormErr();
+		});
+
+		document.querySelectorAll('.preset-chip').forEach((chip) => {
+			chip.addEventListener('click', () => {
+				document.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
+				chip.classList.add('active');
+				document.getElementById('resolutionSelect').value = chip.dataset.res;
+				document.getElementById('colorModeSelect').value = chip.dataset.color;
+				document.getElementById('sourceSelect').value = chip.dataset.source;
+				document.getElementById('duplexCheck').checked = chip.dataset.duplex === 'true';
+			});
+		});
+
+		async function loadScanners() {
+			try {
+				const res = await fetch('/api/scanners/');
+				if (!res.ok) return;
+				const list = await res.json();
+				scannerSelect.textContent = '';
+				if (!list || list.length === 0) {
+					const opt = document.createElement('option');
+					opt.value = '';
+					opt.textContent = I18N.noFound;
+					scannerSelect.appendChild(opt);
+					return;
+				}
+				list.forEach((s) => {
+					const opt = document.createElement('option');
+					opt.value = String(s.id || s.url);
+					opt.dataset.url = s.url;
+					opt.textContent = (s.name || s.make_and_model || s.url) + ' — ' + (s.status || I18N.idle);
+					scannerSelect.appendChild(opt);
+				});
+			} catch (_) {}
+		}
+
+		document.getElementById('btnTestScanner').addEventListener('click', async () => {
+			clearFormErr();
+			const url = document.getElementById('newScannerUrl').value.trim();
+			if (!url) return showFormErr('URL required.');
+			const res = await fetch('/api/scanners/test/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({ scanner_url: url })
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return showFormErr(data.detail || 'Connection failed.');
+			window.PaperlessPortal.showToast((data.make_and_model || data.name || url) + ' — ' + (data.status || I18N.idle), false);
+		});
+
+		document.getElementById('btnSaveScanner').addEventListener('click', async () => {
+			clearFormErr();
+			const name = document.getElementById('newScannerName').value.trim();
+			const url = document.getElementById('newScannerUrl').value.trim();
+			if (!url) return showFormErr('URL required.');
+			const res = await fetch('/api/scanners/', {
+				method: 'POST',
+				headers: window.PaperlessPortal.postHeaders(),
+				body: JSON.stringify({ name: name, url: url })
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) return showFormErr(data.detail || 'Save failed.');
+			addCard.style.display = 'none';
+			document.getElementById('newScannerName').value = '';
+			document.getElementById('newScannerUrl').value = '';
+			await loadScanners();
+		});
+
+		document.getElementById('scanForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			const selected = scannerSelect.options[scannerSelect.selectedIndex];
+			if (!selected || !selected.value) return;
+			const btn = document.getElementById('startScanBtn');
+			const statusBox = document.getElementById('scanStatusBox');
+			btn.disabled = true;
+			btn.textContent = I18N.starting;
+			statusBox.style.display = 'block';
+			statusBox.textContent = I18N.queued;
+
+			const payload = {
+				scanner_id: /^\d+$/.test(selected.value) ? parseInt(selected.value, 10) : 0,
+				scanner_url: selected.dataset.url || selected.value,
+				name: document.getElementById('docNameInput').value.trim(),
+				resolution: parseInt(document.getElementById('resolutionSelect').value, 10),
+				color_mode: document.getElementById('colorModeSelect').value,
+				source: document.getElementById('sourceSelect').value,
+				duplex: document.getElementById('duplexCheck').checked,
+				format: 'application/pdf'
+			};
+			try {
+				const res = await fetch('/api/scan/', {
+					method: 'POST',
+					headers: window.PaperlessPortal.postHeaders(),
+					body: JSON.stringify(payload)
+				});
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok) {
+					statusBox.textContent = data.detail || I18N.failed;
+					window.PaperlessPortal.showToast(data.detail || I18N.failed, true);
+				} else {
+					window.PaperlessPortal.showToast(I18N.done, false);
+					statusBox.textContent = I18N.queued + ' (' + (data.task_id || '') + ')';
+				}
+			} catch (_) {
+				statusBox.textContent = I18N.failed;
+			} finally {
+				btn.disabled = false;
+				btn.textContent = I18N.startBtn;
+			}
+		});
+
+		loadScanners();
+	</script>
+</body>
+</html>

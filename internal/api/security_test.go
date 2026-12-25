@@ -210,7 +210,7 @@ func TestSecurityTOTPEnforcementInWebLogin(t *testing.T) {
 		t.Fatalf("Expected 200 rendering 2FA challenge, got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "id_code") || !strings.Contains(body, "Two-factor authentication is required") {
+	if !strings.Contains(body, "id_code") || !strings.Contains(body, "Two-Factor Authentication") {
 		t.Fatalf("Expected 2FA challenge form in HTML body, got: %s", body)
 	}
 

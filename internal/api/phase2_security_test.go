@@ -116,8 +116,8 @@ func TestPhase2_ScanPageNoStrayJSOrInnerHTMLXSS(t *testing.T) {
 		t.Fatalf("GET /scan expected 200, got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if strings.Count(body, "</script>") != 1 {
-		t.Fatalf("BUG-002 regression: expected exactly 1 </script> tag on /scan, got %d", strings.Count(body, "</script>"))
+	if strings.Count(body, "</script>") != 2 || strings.Count(body, "<script") != 2 {
+		t.Fatalf("BUG-002 regression: expected balanced 2 <script> tags (portals.js + inline) on /scan, got %d open / %d close", strings.Count(body, "<script"), strings.Count(body, "</script>"))
 	}
 	if strings.Contains(body, "resultContainer.innerHTML") {
 		t.Fatalf("SEC-009 regression: found unsafe resultContainer.innerHTML on /scan")

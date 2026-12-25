@@ -169,8 +169,8 @@ func TestAuditFixes_ScanAndVaultPortalsCSRFAndEmptyScanners(t *testing.T) {
 		if recPage.Code != http.StatusOK {
 			t.Fatalf("GET %s expected 200, got %d", p, recPage.Code)
 		}
-		if !strings.Contains(recPage.Body.String(), "X-CSRFToken") {
-			t.Errorf("Expected %s page JS to send X-CSRFToken header", p)
+		if !strings.Contains(recPage.Body.String(), "X-CSRFToken") && !strings.Contains(recPage.Body.String(), "PaperlessPortal.postHeaders") {
+			t.Errorf("Expected %s page JS to send X-CSRFToken header via PaperlessPortal.postHeaders", p)
 		}
 	}
 

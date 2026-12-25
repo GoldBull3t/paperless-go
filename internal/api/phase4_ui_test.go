@@ -44,7 +44,7 @@ func TestVaultPortalIncludesSharedCSSAndDynamicLang(t *testing.T) {
 	if !strings.Contains(body, `/static/portals.css`) {
 		t.Fatalf("expected shared /static/portals.css stylesheet link on /vault portal")
 	}
-	if !strings.Contains(body, "Voltar ao Painel") {
+	if !strings.Contains(body, "← Painel") {
 		t.Fatalf("expected localized pt-PT dashboard button on /vault portal")
 	}
 }
