@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -90,7 +91,7 @@ func TestBulkEditVaultDocsLockedReturns423AndMergeMultipleVaultPDFs(t *testing.T
 	_ = os.MkdirAll(origDir, 0755)
 	_ = os.MkdirAll(thumbDir, 0755)
 
-	cfg := &config.Config{MediaDir: tmpDir, DataDir: tmpDir, EncryptionKey: "test-key-32-bytes-long-012345678"}
+	cfg := &config.Config{MediaDir: tmpDir, DataDir: tmpDir, EncryptionKey: strings.Repeat("t", 32)}
 	c := consumer.NewConsumer(db, cfg)
 	docsH := NewDocumentsHandler(db, cfg, c, nil, nil)
 	vm := vault.NewVaultManager(db, tmpDir)

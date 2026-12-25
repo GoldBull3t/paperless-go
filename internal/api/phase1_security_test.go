@@ -41,7 +41,7 @@ func setupPhase1TestEnv(t *testing.T) (http.Handler, *database.DB, *config.Confi
 		ConsumeDir:   tmpDir,
 		StaticDir:    tmpDir,
 		DatabasePath: dbPath,
-		SecretKey:    "phase1-test-secret-key-0123456789abcdef",
+		SecretKey:    strings.Repeat("p", 39),
 	}
 
 	authSvc := auth.NewService(db, cfg)
