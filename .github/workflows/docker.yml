@@ -87,7 +87,7 @@ jobs:
           cache-to: type=gha,mode=min
 
       - name: Run Trivy container vulnerability scan (CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
           scan-type: image
