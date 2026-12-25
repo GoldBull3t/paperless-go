@@ -28,6 +28,19 @@
 			applyTheme(localStorage.getItem(THEME_KEY));
 		} catch (_) {}
 
+		if (window.matchMedia) {
+			const mq = window.matchMedia('(prefers-color-scheme: dark)');
+			const onSchemeChange = () => {
+				try {
+					if (!localStorage.getItem(THEME_KEY)) applyTheme(null);
+				} catch (_) {
+					applyTheme(null);
+				}
+			};
+			if (mq.addEventListener) mq.addEventListener('change', onSchemeChange);
+			else if (mq.addListener) mq.addListener(onSchemeChange);
+		}
+
 		const btn = document.getElementById('themeToggleBtn');
 		if (btn) {
 			btn.addEventListener('click', () => {
@@ -39,6 +52,16 @@
 				applyTheme(next);
 			});
 		}
+
+		document.addEventListener('keydown', (e) => {
+			if (e.key === 'Escape') {
+				const el = document.getElementById('toastNotice');
+				if (el && el.style.display !== 'none') {
+					el.style.display = 'none';
+					clearTimeout(el._hideTimer);
+				}
+			}
+		});
 	});
 
 	window.PaperlessPortal = {
@@ -55,6 +78,8 @@
 		showToast: function (msg, isError) {
 			const el = document.getElementById('toastNotice');
 			if (!el) return;
+			el.setAttribute('role', isError ? 'alert' : 'status');
+			el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
 			el.textContent = msg;
 			el.classList.toggle('error', !!isError);
 			el.style.display = 'block';
@@ -68,17 +93,21 @@
 					.catch(() => window.PaperlessPortal.showToast(failMsg || 'Copy failed.', true));
 				return;
 			}
+			const prevFocus = document.activeElement;
 			try {
 				const ta = document.createElement('textarea');
 				ta.value = text;
+				ta.setAttribute('readonly', '');
 				ta.style.position = 'fixed';
 				ta.style.opacity = '0';
 				document.body.appendChild(ta);
 				ta.select();
 				const ok = document.execCommand('copy');
 				document.body.removeChild(ta);
+				if (prevFocus && prevFocus.focus) prevFocus.focus();
 				window.PaperlessPortal.showToast(ok ? (okMsg || 'Copied!') : (failMsg || 'Copy failed.'), !ok);
 			} catch (_) {
+				if (prevFocus && prevFocus.focus) prevFocus.focus();
 				window.PaperlessPortal.showToast(failMsg || 'Copy failed.', true);
 			}
 		}

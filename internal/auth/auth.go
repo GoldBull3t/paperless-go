@@ -95,7 +95,7 @@ func (s *Service) EnsureAdminUser(adminUser, adminPass, adminEmail string) (bool
 	// Create default ui_settings
 	_, _ = s.db.Exec(`
 		INSERT INTO ui_settings (user_id, settings_json)
-		VALUES (?, '{"documentListSize": 25, "theme": "auto"}')
+		VALUES (?, '{"documentListSize": 25, "theme": {}}')
 	`, adminID)
 
 	// Create default "Inbox" tag

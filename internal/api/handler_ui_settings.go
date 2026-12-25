@@ -125,6 +125,7 @@ var AllPermissions = []string{
 }
 
 type UISettingsResponse struct {
+	Success     bool                   `json:"success,omitempty"`
 	Settings    map[string]interface{} `json:"settings"`
 	Permissions []string               `json:"permissions"`
 	User        map[string]interface{} `json:"user"`
@@ -218,7 +219,19 @@ func (h *UISettingsHandler) enrichSettings(settingsMap map[string]interface{}) m
 	if settingsMap == nil {
 		settingsMap = make(map[string]interface{})
 	}
-	if _, ok := settingsMap["update_checking"]; !ok {
+	// Ensure nested setting containers are objects (never primitives like "auto"),
+	// otherwise the Angular frontend throws when setting nested keys (e.g. theme.color).
+	for _, nestedKey := range []string{"theme", "bulk_edit", "dark_mode", "document_details", "date_display", "notifications", "sidebar", "saved_views", "permissions", "document_editing", "search", "remote_ocr"} {
+		if val, exists := settingsMap[nestedKey]; exists && val != nil {
+			if _, isMap := val.(map[string]interface{}); !isMap {
+				settingsMap[nestedKey] = map[string]interface{}{}
+			}
+		}
+	}
+	if _, ok := settingsMap["theme"]; !ok || settingsMap["theme"] == nil {
+		settingsMap["theme"] = map[string]interface{}{}
+	}
+	if _, ok := settingsMap["update_checking"].(map[string]interface{}); !ok {
 		settingsMap["update_checking"] = map[string]interface{}{"backend_setting": false}
 	}
 	if _, ok := settingsMap["trash_delay"]; !ok {
@@ -275,7 +288,7 @@ func (h *UISettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	var settingsJSON string
 	err := h.db.QueryRow("SELECT settings_json FROM ui_settings WHERE user_id = ?", userID).Scan(&settingsJSON)
 	if err != nil || settingsJSON == "" {
-		settingsJSON = `{"documentListSize": 25, "theme": "auto", "update_checking": {"backend_setting": false}}`
+		settingsJSON = `{"documentListSize": 25, "theme": {}, "update_checking": {"backend_setting": false}}`
 	}
 
 	var settingsMap map[string]interface{}
@@ -330,18 +343,30 @@ func (h *UISettingsHandler) Post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if payload.Settings == nil {
+		http.Error(w, `{"detail":"settings object is required"}`, http.StatusBadRequest)
+		return
+	}
 
-	raw, _ := json.Marshal(payload.Settings)
-	_, _ = h.db.Exec(`
+	settingsMap := h.enrichSettings(payload.Settings)
+	raw, err := json.Marshal(settingsMap)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if _, err := h.db.Exec(`
 		INSERT INTO ui_settings (user_id, settings_json)
 		VALUES (?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET settings_json = excluded.settings_json
-	`, userID, string(raw))
+	`, userID, string(raw)); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
-	settingsMap := h.enrichSettings(payload.Settings)
 	perms, groups := h.getUserPermissions(userID, isSuper)
 
 	resp := UISettingsResponse{
+		Success:     true,
 		Settings:    settingsMap,
 		Permissions: perms,
 		User: map[string]interface{}{

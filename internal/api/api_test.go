@@ -88,8 +88,14 @@ func (w *chiMuxWrapper) Do(req *http.Request) *httptest.ResponseRecorder {
 }
 
 func TestUISettingsAndConfig(t *testing.T) {
-	router, _, cleanup := setupTestRouter(t)
+	router, db, cleanup := setupTestRouter(t)
 	defer cleanup()
+
+	// Seed legacy invalid settings where theme is a string ("auto") instead of an object.
+	_, err := db.Exec(`UPDATE ui_settings SET settings_json = '{"documentListSize": 25, "theme": "auto", "slim_sidebar": true}' WHERE user_id = 1`)
+	if err != nil {
+		t.Fatalf("Failed to seed legacy ui_settings: %v", err)
+	}
 
 	// 1. GET /api/ui_settings/
 	req := httptest.NewRequest("GET", "/api/ui_settings/", nil)
@@ -104,6 +110,40 @@ func TestUISettingsAndConfig(t *testing.T) {
 	}
 	if len(uiResp.Permissions) == 0 {
 		t.Errorf("Expected permissions in ui_settings")
+	}
+	if _, ok := uiResp.Settings["theme"].(map[string]interface{}); !ok {
+		t.Errorf("Expected normalized theme object in ui_settings, got %T: %v", uiResp.Settings["theme"], uiResp.Settings["theme"])
+	}
+	if slim, ok := uiResp.Settings["slim_sidebar"].(bool); !ok || !slim {
+		t.Errorf("Expected slim_sidebar boolean true preserved, got %T: %v", uiResp.Settings["slim_sidebar"], uiResp.Settings["slim_sidebar"])
+	}
+
+	// 1b. POST /api/ui_settings/ persists settings and returns success: true
+	postBody := bytes.NewBufferString(`{"settings": {"documentListSize": 50, "theme": {"color": "#17541f"}}}`)
+	req = httptest.NewRequest("POST", "/api/ui_settings/", postBody)
+	req.Header.Set("Content-Type", "application/json")
+	rec = router.Do(req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200 from POST ui_settings, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var postResp UISettingsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &postResp); err != nil {
+		t.Fatalf("Failed to parse POST ui_settings: %v", err)
+	}
+	if !postResp.Success {
+		t.Errorf("Expected success: true from POST ui_settings")
+	}
+	themeObj, ok := postResp.Settings["theme"].(map[string]interface{})
+	if !ok || themeObj["color"] != "#17541f" {
+		t.Errorf("Expected persisted theme.color '#17541f', got %v", postResp.Settings["theme"])
+	}
+
+	// 1c. POST /api/ui_settings/ with null settings returns 400
+	req = httptest.NewRequest("POST", "/api/ui_settings/", bytes.NewBufferString(`{"settings": null}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = router.Do(req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 from POST ui_settings with null settings, got %d", rec.Code)
 	}
 
 	// 2. GET /api/config/ (MUST return array for Angular e => e[0])
