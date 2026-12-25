@@ -483,8 +483,9 @@ func NewRouter(
 	r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/admin/", adminRedirect)
 	r.HandleFunc("/{lang:[a-z]{2}-[A-Z]{2}}/admin/*", adminRedirect)
 
-	// Authentication forms / redirects
-	r.HandleFunc("/accounts/login/", authH.LoginPage)
+	// Authentication forms / redirects (restrict login page to GET and POST)
+	r.Get("/accounts/login/", authH.LoginPage)
+	r.Post("/accounts/login/", authH.LoginPage)
 	r.HandleFunc("/accounts/logout/", authH.Logout)
 	r.Get("/accounts/oidc/login", authH.OIDCLogin)
 	r.Get("/accounts/oidc/callback", authH.OIDCCallback)
