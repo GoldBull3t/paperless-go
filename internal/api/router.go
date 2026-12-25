@@ -491,8 +491,8 @@ func NewRouter(
 	r.Get("/api/auth/oidc/login", authH.OIDCLogin)
 	r.Get("/api/auth/oidc/callback", authH.OIDCCallback)
 
-	// Static assets (/static/*)
-	staticFS := http.FileServer(http.Dir(cfg.StaticDir))
+	// Static assets (/static/*) with directory listing disabled
+	staticFS := http.FileServer(noDirListingFS{http.Dir(cfg.StaticDir)})
 	r.Handle("/static/*", http.StripPrefix("/static/", staticFS))
 
 	// Localized Angular Frontend (/en-US/, /pt-PT/, etc.)
@@ -633,6 +633,27 @@ func NewRouter(
 	})
 
 	return r
+}
+
+type noDirListingFS struct {
+	fs http.FileSystem
+}
+
+func (n noDirListingFS) Open(name string) (http.File, error) {
+	f, err := n.fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if stat.IsDir() {
+		_ = f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
 }
 
 func isValidLangCode(s string) bool {

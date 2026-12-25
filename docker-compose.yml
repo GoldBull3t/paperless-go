@@ -4,11 +4,19 @@ services:
     image: paperless-go:latest
     container_name: paperless-go
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - PAPERLESS_PORT=8000
-      - PAPERLESS_SECRET_KEY=change-this-to-a-secure-random-key
+      # Leave unset to auto-generate a strong 256-bit key in /app/data/.secret_key,
+      # or supply a 64-hex-char secret via Docker secrets / .env file.
+      # - PAPERLESS_SECRET_KEY=${PAPERLESS_SECRET_KEY}
       - PAPERLESS_AUTO_LOGIN=false
       - PAPERLESS_DEFAULT_LANGUAGE=pt-PT # or en-US
       - PAPERLESS_OCR_WORKERS=1
@@ -16,4 +24,7 @@ services:
       - ./data:/app/data
       - ./media:/app/media
       - ./consume:/app/consume
-
+    deploy:
+      resources:
+        limits:
+          memory: 2G
