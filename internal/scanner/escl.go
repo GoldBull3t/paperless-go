@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +59,9 @@ func NewESCLClient() *ESCLClient {
 	return &ESCLClient{
 		httpClient: &http.Client{
 			Timeout: 90 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }
@@ -85,6 +89,11 @@ func CleanBaseURL(rawURL string) (string, error) {
 	hostLower := strings.ToLower(u.Hostname())
 	if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
 		return "", fmt.Errorf("blocked metadata host %q", hostLower)
+	}
+	if ip := net.ParseIP(hostLower); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", fmt.Errorf("blocked unsafe IP %q", hostLower)
+		}
 	}
 
 	base := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
@@ -153,6 +162,9 @@ func (c *ESCLClient) QueryCapabilities(rawURL string) (*ScannerInfo, error) {
 				resp = altResp
 				baseURL = strings.TrimSuffix(altURL, "/ScannerCapabilities")
 			} else {
+				if altResp != nil && altResp.Body != nil {
+					_ = altResp.Body.Close()
+				}
 				return nil, fmt.Errorf("failed to connect to scanner at %s: %w", capsURL, err)
 			}
 		} else {

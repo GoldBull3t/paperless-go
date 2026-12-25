@@ -695,8 +695,8 @@ func TestTasksActiveAndRunParity(t *testing.T) {
 	runReq.Header.Set("Content-Type", "application/json")
 	wRun := httptest.NewRecorder()
 	tasksH.Run(wRun, runReq)
-	if wRun.Code != http.StatusOK {
-		t.Fatalf("expected 200 from Tasks Run, got %d", wRun.Code)
+	if wRun.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 Not Implemented from Tasks Run stub, got %d", wRun.Code)
 	}
 
 	// Summary

@@ -48,8 +48,17 @@ func (h *VaultHandler) Setup(w http.ResponseWriter, r *http.Request) {
 
 	recoveryKey, err := h.vm.Setup(input.MasterPassword, input.AutoLockMinutes)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		w.Header().Set("Content-Type", "application/json")
+		if err == vault.ErrVaultAlreadyConfigured {
+			w.WriteHeader(http.StatusConflict)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
 		return
+	}
+	if user != nil {
+		h.vm.SetUnlockedUserID(user.ID)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -202,6 +211,9 @@ func (h *VaultHandler) Recover(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
 		return
 	}
+	if user := GetUserFromContext(r.Context()); user != nil {
+		h.vm.SetUnlockedUserID(user.ID)
+	}
 	if h.rateLimiter != nil {
 		h.rateLimiter.Reset("recover:" + r.RemoteAddr)
 	}
@@ -297,6 +309,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>Cryptographic Vault - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
@@ -320,13 +333,20 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				--bg-app: #121315;
 				--bg-card: #242529;
 				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
+				--text-muted: #cbd5e1;
+				--bs-secondary-color: #cbd5e1;
+				--bs-body-color: #e2e8f0;
+				--bs-body-bg: #121315;
 				--border-color: #34373d;
+				--warning-text: #fbbf24;
 				--primary-color: #1f7a2d;
 				--primary-hover: #279939;
 				--primary-focus-shadow: rgba(31, 122, 45, 0.35);
 				--input-bg: #1c1d21;
 			}
+		}
+		@media (prefers-reduced-motion: reduce) {
+			*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 		}
 		body {
 			background-color: var(--bg-app);
@@ -547,7 +567,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			</form>
 
 			<form id="rotateKeyForm" class="mt-3 p-3 border border-warning rounded" style="display:none;">
-				<div class="fw-semibold text-warning mb-1">Rotate Encryption Key (VMEK)</div>
+				<div class="fw-semibold mb-1" style="color: var(--warning-text, #92400e);">Rotate Encryption Key (VMEK)</div>
 				<p class="small text-muted mb-2">This will generate a new 256-bit VMEK and atomically re-encrypt all vault documents on disk.</p>
 				<div class="mb-3">
 					<label class="form-label small" for="rotateMasterPassInput">Confirm Master Password</label>
@@ -585,7 +605,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 
 		<!-- Recovery Key Created Modal (Alert) -->
 		<div class="card-vault border-warning" id="recoveryKeyModalCard" style="display:none;">
-			<div class="d-flex align-items-center gap-2 mb-2 text-warning">
+			<div class="d-flex align-items-center gap-2 mb-2" style="color: var(--warning-text, #92400e);">
 				<svg width="24" height="24" fill="currentColor" viewBox="0 0 16 16"><path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767L8.982 1.566zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5zm.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
 				<h4 class="h5 mb-0 fw-bold">Emergency Recovery Key Created!</h4>
 			</div>
@@ -703,6 +723,14 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				}
 			} catch (e) {
 				console.error(e);
+				const heroTitle = document.getElementById('statusTitle');
+				const heroBadge = document.getElementById('statusBadge');
+				if (heroTitle) heroTitle.textContent = 'Unable to Check Vault Status';
+				if (heroBadge) {
+					heroBadge.className = 'status-badge bg-warning text-dark';
+					heroBadge.textContent = 'Error';
+				}
+				showToast('Failed to load vault status. Please refresh and try again.', true);
 			}
 		}
 
@@ -734,12 +762,30 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			}
 		});
 
-		// Copy Recovery Key
+		// Copy Recovery Key (with plain-HTTP fallback)
 		document.getElementById('btnCopyRecKey').addEventListener('click', () => {
 			const key = document.getElementById('displayRecoveryKey').textContent;
-			navigator.clipboard.writeText(key).then(() => {
-				showToast('Recovery key copied to clipboard!');
-			});
+			if (navigator.clipboard && window.isSecureContext) {
+				navigator.clipboard.writeText(key).then(() => {
+					showToast('Recovery key copied to clipboard!');
+				}).catch(() => {
+					showToast('Copy failed. Please select and copy the key manually.', true);
+				});
+			} else {
+				try {
+					const ta = document.createElement('textarea');
+					ta.value = key;
+					ta.style.position = 'fixed';
+					ta.style.opacity = '0';
+					document.body.appendChild(ta);
+					ta.select();
+					document.execCommand('copy');
+					document.body.removeChild(ta);
+					showToast('Recovery key copied to clipboard!');
+				} catch (err) {
+					showToast('Copy failed. Please select and copy the key manually.', true);
+				}
+			}
 		});
 
 		document.getElementById('btnDismissRecKey').addEventListener('click', () => {
@@ -775,6 +821,14 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				refreshStatus();
 			} catch (e) {
 				console.error(e);
+				const heroTitle = document.getElementById('statusTitle');
+				const heroBadge = document.getElementById('statusBadge');
+				if (heroTitle) heroTitle.textContent = 'Unable to Check Vault Status';
+				if (heroBadge) {
+					heroBadge.className = 'status-badge bg-warning text-dark';
+					heroBadge.textContent = 'Error';
+				}
+				showToast('Failed to load vault status. Please refresh and try again.', true);
 			}
 		});
 

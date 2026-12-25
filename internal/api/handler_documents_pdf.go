@@ -9,12 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	"paperless-go/internal/compress"
 	"paperless-go/internal/consumer"
 	"paperless-go/internal/models"
 )
 
-func (h *DocumentsHandler) hasLockedVaultDoc(docIDs []int) bool {
-	if h.vm == nil || h.vm.IsUnlocked() {
+func (h *DocumentsHandler) hasLockedVaultDoc(docIDs []int, user *models.User) bool {
+	if h.vm == nil || h.isVaultUnlockedForUser(user) {
 		return false
 	}
 	for _, id := range docIDs {
@@ -36,7 +37,7 @@ func (h *DocumentsHandler) validatePDFDocsAccess(w http.ResponseWriter, r *http.
 		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
 		return nil, false
 	}
-	if h.hasLockedVaultDoc(allowedDocs) {
+	if h.hasLockedVaultDoc(allowedDocs, user) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))
@@ -111,12 +112,23 @@ func (h *DocumentsHandler) Merge(w http.ResponseWriter, r *http.Request) {
 		pdfFiles = append(pdfFiles, targetPath)
 	}
 
+	var targetContent string
+	_ = h.db.QueryRow("SELECT content FROM documents WHERE id = ?", targetID).Scan(&targetContent)
+	mergedContent := compress.DecompressText(targetContent)
+	contentChanged := false
+
 	for i := 1; i < len(input.Documents); i++ {
 		sourceID := input.Documents[i]
 		var sourceContent string
 		_ = h.db.QueryRow("SELECT content FROM documents WHERE id = ?", sourceID).Scan(&sourceContent)
 		if sourceContent != "" {
-			_, _ = h.db.Exec("UPDATE documents SET content = content || '\n\n' || ?, modified = CURRENT_TIMESTAMP WHERE id = ?", sourceContent, targetID)
+			plainSrc := compress.DecompressText(sourceContent)
+			if mergedContent != "" {
+				mergedContent = mergedContent + "\n\n" + plainSrc
+			} else {
+				mergedContent = plainSrc
+			}
+			contentChanged = true
 		}
 		if len(pdfFiles) > 0 {
 			srcPath, srcMime, errSrc := h.getOriginalFilePath(sourceID)
@@ -128,6 +140,10 @@ func (h *DocumentsHandler) Merge(w http.ResponseWriter, r *http.Request) {
 			_, _ = h.db.Exec("UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", sourceID)
 			h.logHistory(sourceID, "delete", map[string]interface{}{"reason": "merged into document " + strconv.Itoa(targetID)}, uID)
 		}
+	}
+
+	if contentChanged {
+		_, _ = h.db.Exec("UPDATE documents SET content = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", compress.CompressText(mergedContent), targetID)
 	}
 
 	if len(pdfFiles) == len(input.Documents) && len(pdfFiles) > 1 {

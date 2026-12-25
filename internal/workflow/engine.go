@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -470,9 +471,15 @@ func (e *Engine) applyActions(doc *models.Document, actions []map[string]interfa
 					continue
 				}
 				hostLower := strings.ToLower(parsed.Hostname())
-				if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
-					log.Printf("[WARN] [Workflow] Blocked metadata SSRF webhook URL %q", hookUrl)
+				if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" || hostLower == "localhost" {
+					log.Printf("[WARN] [Workflow] Blocked SSRF webhook URL %q", hookUrl)
 					continue
+				}
+				if ip := net.ParseIP(hostLower); ip != nil {
+					if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+						log.Printf("[WARN] [Workflow] Blocked unsafe IP webhook URL %q", hookUrl)
+						continue
+					}
 				}
 				appliedChanges["webhook_called"] = hookUrl
 				go func(targetURL string, d *models.Document) {
@@ -492,7 +499,12 @@ func (e *Engine) applyActions(doc *models.Document, actions []map[string]interfa
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("User-Agent", "paperless-go-workflow/1.0")
 
-					client := &http.Client{Timeout: 10 * time.Second}
+					client := &http.Client{
+						Timeout: 10 * time.Second,
+						CheckRedirect: func(req *http.Request, via []*http.Request) error {
+							return http.ErrUseLastResponse
+						},
+					}
 					resp, err := client.Do(req)
 					if err != nil {
 						log.Printf("[WARN] [Workflow] Webhook request to %s failed: %v", targetURL, err)

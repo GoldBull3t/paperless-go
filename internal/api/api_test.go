@@ -560,11 +560,20 @@ func TestTOTPFlow(t *testing.T) {
 		t.Errorf("Expected is_mfa_enabled: true in profile, got %v", prof["is_mfa_enabled"])
 	}
 
-	// 5. DELETE /api/profile/totp/
+	// 5a. DELETE /api/profile/totp/ without confirmation must fail with 403
 	req = httptest.NewRequest("DELETE", "/api/profile/totp/", nil)
 	rec = router.Do(req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 from unconfirmed delete totp, got %d", rec.Code)
+	}
+
+	// 5b. DELETE /api/profile/totp/ with valid TOTP code succeeds
+	delPayload := fmt.Sprintf(`{"code": %q}`, validCode)
+	req = httptest.NewRequest("DELETE", "/api/profile/totp/", bytes.NewBufferString(delPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rec = router.Do(req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("Expected 200 from delete totp, got %d", rec.Code)
+		t.Fatalf("Expected 200 from confirmed delete totp, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 6. Admin deactivation POST /api/users/{id}/deactivate_totp/

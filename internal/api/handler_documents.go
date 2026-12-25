@@ -44,6 +44,20 @@ func (h *DocumentsHandler) SetVaultManager(vm *vault.VaultManager) {
 	h.vm = vm
 }
 
+func (h *DocumentsHandler) isVaultUnlockedForUser(user *models.User) bool {
+	if h.vm == nil {
+		return false
+	}
+	if user == nil {
+		return h.vm.IsUnlockedForUser(0)
+	}
+	return h.vm.IsUnlockedForUser(user.ID)
+}
+
+func (h *DocumentsHandler) isVaultUnlockedForRequest(r *http.Request) bool {
+	return h.isVaultUnlockedForUser(GetUserFromContext(r.Context()))
+}
+
 func NewDocumentsHandler(db *database.DB, cfg *config.Config, c *consumer.Consumer, q *queue.Queue, ws *WebSocketHub) *DocumentsHandler {
 	return &DocumentsHandler{db: db, cfg: cfg, consumer: c, queue: q, wsHub: ws}
 }
@@ -101,7 +115,7 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 		if safeFTS != "" {
 			conditions = append(conditions, "d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?)")
 			args = append(args, safeFTS)
-			if h.vm != nil && !h.vm.IsUnlocked() {
+			if h.vm != nil && !h.isVaultUnlockedForRequest(r) {
 				conditions = append(conditions, "d.is_vault = 0")
 			}
 		}
@@ -351,7 +365,7 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if contentContains := q.Get("content__icontains"); contentContains != "" {
 		conditions = append(conditions, "d.content LIKE ?")
 		args = append(args, "%"+contentContains+"%")
-		if h.vm != nil && !h.vm.IsUnlocked() {
+		if h.vm != nil && !h.isVaultUnlockedForRequest(r) {
 			conditions = append(conditions, "d.is_vault = 0")
 		}
 	}
@@ -464,7 +478,7 @@ func (h *DocumentsHandler) List(w http.ResponseWriter, r *http.Request) {
 		); err == nil {
 			if isVault.Valid && isVault.Int64 == 1 {
 				doc.IsVault = true
-				if h.vm != nil && !h.vm.IsUnlocked() {
+				if h.vm != nil && !h.isVaultUnlockedForRequest(r) {
 					doc.Content = "[VAULT PROTECTED - UNLOCK TO VIEW]"
 				}
 			}
@@ -611,7 +625,7 @@ func (h *DocumentsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -645,7 +659,7 @@ func (h *DocumentsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -817,7 +831,7 @@ func (h *DocumentsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -934,7 +948,7 @@ func (h *DocumentsHandler) History(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1000,7 +1014,7 @@ func (h *DocumentsHandler) AISuggestions(w http.ResponseWriter, r *http.Request)
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1097,7 +1111,7 @@ func (h *DocumentsHandler) Chat(w http.ResponseWriter, r *http.Request) {
 			ragConds = append(ragConds, "(d.owner_id IS NULL OR d.owner_id = ?)")
 			ragArgs = append(ragArgs, user.ID)
 		}
-		if h.vm != nil && !h.vm.IsUnlocked() {
+		if h.vm != nil && !h.isVaultUnlockedForRequest(r) {
 			ragConds = append(ragConds, "d.is_vault = 0")
 		}
 		if cleanQuery != "" {
@@ -1201,7 +1215,7 @@ func (h *DocumentsHandler) ExtractMetadata(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	if h.hasLockedVaultDoc([]int{id}) {
+	if h.hasLockedVaultDoc([]int{id}, GetUserFromContext(r.Context())) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1251,7 +1265,7 @@ func (h *DocumentsHandler) Summary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	if h.hasLockedVaultDoc([]int{id}) {
+	if h.hasLockedVaultDoc([]int{id}, GetUserFromContext(r.Context())) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1733,7 +1747,7 @@ func (h *DocumentsHandler) Preview(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1758,8 +1772,16 @@ func (h *DocumentsHandler) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 	defer stream.Close()
 
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	lowerMime := strings.ToLower(mimeType)
+	if strings.Contains(lowerMime, "html") || strings.Contains(lowerMime, "svg") || strings.Contains(lowerMime, "xml") || strings.Contains(lowerMime, "javascript") || strings.Contains(lowerMime, "ecmascript") {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment")
+	} else {
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	_, _ = io.Copy(w, stream)
 }
 
@@ -1779,7 +1801,7 @@ func (h *DocumentsHandler) Download(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1849,7 +1871,7 @@ func (h *DocumentsHandler) Thumb(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -1934,7 +1956,7 @@ func (h *DocumentsHandler) Metadata(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -2013,7 +2035,7 @@ func (h *DocumentsHandler) Suggestions(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -2159,7 +2181,7 @@ func (h *DocumentsHandler) GetNotes(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -2188,7 +2210,7 @@ func (h *DocumentsHandler) CreateNote(w http.ResponseWriter, r *http.Request) {
 
 	var isVault int
 	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-	if isVault == 1 && (h.vm != nil && !h.vm.IsUnlocked()) {
+	if isVault == 1 && (h.vm != nil && !h.isVaultUnlockedForRequest(r)) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "This document is stored in the secure vault. Please unlock the vault to access it."}`))
@@ -2613,7 +2635,7 @@ func (h *DocumentsHandler) SystemIntegrityCheck(w http.ResponseWriter, r *http.R
 
 		var valid bool
 		if isVault == 1 {
-			if h.vm == nil || !h.vm.IsUnlocked() {
+			if h.vm == nil || !h.isVaultUnlockedForRequest(r) {
 				results = append(results, IntegrityDetail{
 					DocumentID: id,
 					Title:      title,
@@ -2705,20 +2727,32 @@ func (h *DocumentsHandler) SystemBackup(w http.ResponseWriter, r *http.Request) 
 		_ = dbFile.Close()
 	}
 
-	// 2. Add originals directory
-	originalsDir := filepath.Join(h.cfg.MediaDir, "documents", "originals")
-	_ = filepath.Walk(originalsDir, func(path string, info os.FileInfo, err error) error {
-		if err == nil && !info.IsDir() {
-			rel, _ := filepath.Rel(h.cfg.MediaDir, path)
-			if entry, err := zipWriter.Create(filepath.ToSlash(rel)); err == nil {
-				if f, err := os.Open(path); err == nil {
-					_, _ = io.Copy(entry, f)
-					_ = f.Close()
+	// 2. Add originals, archive, and thumbnails directories
+	for _, sub := range []string{"originals", "archive", "thumbnails"} {
+		mediaSubDir := filepath.Join(h.cfg.MediaDir, "documents", sub)
+		_ = filepath.Walk(mediaSubDir, func(path string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() {
+				rel, _ := filepath.Rel(h.cfg.MediaDir, path)
+				if entry, err := zipWriter.Create(filepath.ToSlash(rel)); err == nil {
+					if f, err := os.Open(path); err == nil {
+						_, _ = io.Copy(entry, f)
+						_ = f.Close()
+					}
 				}
 			}
+			return nil
+		})
+	}
+	// 3. Include .secret_key if present (required to decrypt encrypted-at-rest files during restore)
+	secretKeyPath := filepath.Join(h.cfg.DataDir, ".secret_key")
+	if info, err := os.Stat(secretKeyPath); err == nil && !info.IsDir() {
+		if entry, err := zipWriter.Create(".secret_key"); err == nil {
+			if f, err := os.Open(secretKeyPath); err == nil {
+				_, _ = io.Copy(entry, f)
+				_ = f.Close()
+			}
 		}
-		return nil
-	})
+	}
 }
 
 // EmailDocuments (/api/documents/email/ and /api/documents/email_documents/)
@@ -2769,7 +2803,7 @@ func (h *DocumentsHandler) sendDocumentsEmail(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if h.hasLockedVaultDoc(docIDs) {
+	if h.hasLockedVaultDoc(docIDs, GetUserFromContext(r.Context())) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))

@@ -41,7 +41,7 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 	for _, id := range allowedDocs {
 		var isVault int
 		_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-		if isVault == 1 && h.vm != nil && !h.vm.IsUnlocked() {
+		if isVault == 1 && !h.isVaultUnlockedForUser(user) {
 			continue
 		}
 
@@ -379,48 +379,8 @@ func (h *DocumentsHandler) BulkEdit(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-		case "rotate":
-			var degrees int
-			if degVal, ok := payload.Parameters["degrees"].(float64); ok {
-				degrees = int(degVal)
-			}
-			for _, id := range payload.Documents {
-				filePath, mimeType, err := h.getOriginalFilePath(id)
-				if err == nil && strings.Contains(mimeType, "pdf") {
-					thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
-					_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
-					if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", id); err != nil {
-						return fmt.Errorf("failed updating modified timestamp on rotated document %d: %w", id, err)
-					}
-				}
-			}
-			_ = degrees
-
-		case "merge":
-			deleteOriginals := false
-			if delVal, ok := payload.Parameters["delete_originals"].(bool); ok {
-				deleteOriginals = delVal
-			}
-			if len(payload.Documents) > 1 {
-				primaryID := payload.Documents[0]
-				if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", primaryID); err != nil {
-					return fmt.Errorf("failed updating primary document %d: %w", primaryID, err)
-				}
-				if deleteOriginals {
-					for _, secondaryID := range payload.Documents[1:] {
-						if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", secondaryID); err != nil {
-							return fmt.Errorf("failed marking secondary document %d as deleted: %w", secondaryID, err)
-						}
-					}
-				}
-			}
-
-		case "delete_pages", "edit_pdf", "remove_password":
-			for _, id := range payload.Documents {
-				if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", id); err != nil {
-					return fmt.Errorf("failed updating modified timestamp for document %d: %w", id, err)
-				}
-			}
+		case "rotate", "merge", "delete_pages", "edit_pdf", "remove_password":
+			return fmt.Errorf("bulk_edit method %q is not implemented; use the dedicated /api/documents/%s/ endpoint instead", payload.Method, payload.Method)
 
 		case "reprocess":
 			for _, id := range payload.Documents {

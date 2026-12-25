@@ -25,8 +25,9 @@ import (
 var (
 	ErrVaultLocked        = errors.New("vault is locked")
 	ErrVaultNotConfigured = errors.New("vault is not configured")
-	ErrInvalidPassword    = errors.New("invalid master password")
-	ErrInvalidRecoveryKey = errors.New("invalid recovery key")
+	ErrInvalidPassword        = errors.New("invalid master password")
+	ErrInvalidRecoveryKey     = errors.New("invalid recovery key")
+	ErrVaultAlreadyConfigured = errors.New("vault is already configured")
 )
 
 type VaultManager struct {
@@ -194,6 +195,11 @@ func (v *VaultManager) Setup(masterPassword string, autoLockMinutes int) (string
 		autoLockMinutes = 15
 	}
 
+	var existingEnabled int
+	if err := v.db.QueryRow("SELECT is_enabled FROM vault_config WHERE id = 1").Scan(&existingEnabled); err == nil && existingEnabled == 1 {
+		return "", ErrVaultAlreadyConfigured
+	}
+
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("failed generating cryptographic salt: %w", err)
@@ -349,14 +355,27 @@ func (v *VaultManager) UnlockForUser(masterPassword string, userID int) (bool, i
 	return ok, remSec, err
 }
 
-// IsUnlockedForUser returns true only if the vault is unlocked and scoped to this user (or unscoped in unit tests).
+// SetUnlockedUserID scopes an already-unlocked vault session to a specific user ID.
+func (v *VaultManager) SetUnlockedUserID(userID int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.isUnlocked {
+		v.unlockedUserID = userID
+	}
+}
+
+// IsUnlockedForUser returns true only if the vault is unlocked and scoped to this user.
+// An unscoped session (unlockedUserID == 0) is rejected for non-zero userIDs to prevent cross-user bypass.
 func (v *VaultManager) IsUnlockedForUser(userID int) bool {
 	if !v.IsUnlocked() {
 		return false
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return v.unlockedUserID == 0 || v.unlockedUserID == userID
+	if userID == 0 {
+		return v.unlockedUserID == 0
+	}
+	return v.unlockedUserID != 0 && v.unlockedUserID == userID
 }
 
 // Lock immediately locks the secure vault and securely zeroes out unsealed key material in memory.
@@ -451,17 +470,14 @@ func (v *VaultManager) ChangeMasterPassword(oldPassword, newPassword string) err
 		return fmt.Errorf("new master password must be at least 6 characters")
 	}
 
+	// Always verify the old master password even if the vault is currently unlocked.
+	ok, _, uErr := v.Unlock(oldPassword)
+	if !ok || uErr != nil {
+		return fmt.Errorf("failed to authenticate with old master password: %w", uErr)
+	}
 	vmek, err := v.GetActiveVMEK()
 	if err != nil {
-		// Attempt unlock with old password if locked
-		ok, _, uErr := v.Unlock(oldPassword)
-		if !ok || uErr != nil {
-			return fmt.Errorf("failed to authenticate with old master password: %w", uErr)
-		}
-		vmek, err = v.GetActiveVMEK()
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	defer zeroize(vmek)
 
@@ -641,12 +657,22 @@ func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (i
 		ext := filepath.Ext(df.origName)
 		origPath := filepath.Join(mediaDir, "documents", "originals", fmt.Sprintf("%07d%s", df.id, ext))
 		if _, err := os.Stat(origPath); err == nil {
-			isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
+			isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+			if err != nil {
+				return reencryptedCount, fmt.Errorf("failed checking encryption state for document %d original: %w", df.id, err)
+			}
 			if isEnc {
 				tmpDecrypted := origPath + ".rekey_tmp"
-				if err := crypto.DecryptVaultFile(origPath, tmpDecrypted, oldVMEK); err == nil {
-					_ = crypto.EncryptVaultFile(tmpDecrypted, origPath, newVMEK)
+				if err := crypto.DecryptVaultFile(origPath, tmpDecrypted, oldVMEK); err != nil {
 					_ = crypto.ShredFile(tmpDecrypted)
+					return reencryptedCount, fmt.Errorf("failed decrypting document %d original during key rotation: %w", df.id, err)
+				}
+				if err := crypto.EncryptVaultFile(tmpDecrypted, origPath, newVMEK); err != nil {
+					_ = crypto.ShredFile(tmpDecrypted)
+					return reencryptedCount, fmt.Errorf("failed re-encrypting document %d original during key rotation: %w", df.id, err)
+				}
+				if err := crypto.ShredFile(tmpDecrypted); err != nil {
+					return reencryptedCount, fmt.Errorf("failed shredding temp file for document %d original: %w", df.id, err)
 				}
 			}
 		}
@@ -654,18 +680,30 @@ func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (i
 		if df.archName.Valid && df.archName.String != "" {
 			archPath := filepath.Join(mediaDir, "documents", "archive", fmt.Sprintf("%07d.pdf", df.id))
 			if _, err := os.Stat(archPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
+				isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+				if err != nil {
+					return reencryptedCount, fmt.Errorf("failed checking encryption state for document %d archive: %w", df.id, err)
+				}
 				if isEnc {
 					tmpDecrypted := archPath + ".rekey_tmp"
-					if err := crypto.DecryptVaultFile(archPath, tmpDecrypted, oldVMEK); err == nil {
-						_ = crypto.EncryptVaultFile(tmpDecrypted, archPath, newVMEK)
+					if err := crypto.DecryptVaultFile(archPath, tmpDecrypted, oldVMEK); err != nil {
 						_ = crypto.ShredFile(tmpDecrypted)
+						return reencryptedCount, fmt.Errorf("failed decrypting document %d archive during key rotation: %w", df.id, err)
+					}
+					if err := crypto.EncryptVaultFile(tmpDecrypted, archPath, newVMEK); err != nil {
+						_ = crypto.ShredFile(tmpDecrypted)
+						return reencryptedCount, fmt.Errorf("failed re-encrypting document %d archive during key rotation: %w", df.id, err)
+					}
+					if err := crypto.ShredFile(tmpDecrypted); err != nil {
+						return reencryptedCount, fmt.Errorf("failed shredding temp file for document %d archive: %w", df.id, err)
 					}
 				}
 			}
 		}
 
-		_, _ = v.db.Exec("UPDATE documents SET vault_key_version = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newKeyVersion, df.id)
+		if _, err := v.db.Exec("UPDATE documents SET vault_key_version = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newKeyVersion, df.id); err != nil {
+			return reencryptedCount, fmt.Errorf("failed updating vault_key_version for document %d: %w", df.id, err)
+		}
 		reencryptedCount++
 	}
 
@@ -727,36 +765,63 @@ func (v *VaultManager) ToggleDocument(docID int, mediaDir ...string) (bool, erro
 		origPath := filepath.Join(dir, "documents", "originals", fmt.Sprintf("%07d%s", docID, ext))
 
 		if newVault == 1 {
-			// Enclosing into vault: Encrypt with AES-256-GCM
+			// Enclosing into vault: Encrypt with AES-256-GCM (fail closed on error)
 			if _, err := os.Stat(origPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
-				if !isEnc {
-					_ = crypto.EncryptVaultFile(origPath, origPath, vmek)
+				isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+				if err != nil {
+					return false, fmt.Errorf("failed checking encryption state for document %d original: %w", docID, err)
 				}
-			}
-			if archName.Valid && archName.String != "" {
-				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
-				if _, err := os.Stat(archPath); err == nil {
-					isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
-					if !isEnc {
-						_ = crypto.EncryptVaultFile(archPath, archPath, vmek)
+				if !isEnc {
+					if err := crypto.EncryptVaultFile(origPath, origPath, vmek); err != nil {
+						return false, fmt.Errorf("failed encrypting document %d original for vault: %w", docID, err)
 					}
 				}
 			}
+			if archName.Valid && archName.String != "" {
+				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
+				if _, err := os.Stat(archPath); err == nil {
+					isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+					if err != nil {
+						return false, fmt.Errorf("failed checking encryption state for document %d archive: %w", docID, err)
+					}
+					if !isEnc {
+						if err := crypto.EncryptVaultFile(archPath, archPath, vmek); err != nil {
+							return false, fmt.Errorf("failed encrypting document %d archive for vault: %w", docID, err)
+						}
+					}
+				}
+			}
+			// Shred cached plaintext thumbnail to prevent forensic leakage on disk
+			thumbPath := filepath.Join(dir, "documents", "thumbnails", fmt.Sprintf("%07d.png", docID))
+			if _, err := os.Stat(thumbPath); err == nil {
+				if err := crypto.ShredFile(thumbPath); err != nil {
+					return false, fmt.Errorf("failed shredding thumbnail for vault document %d: %w", docID, err)
+				}
+			}
 		} else {
-			// Removing from vault: Decrypt back to plaintext / standard storage
+			// Removing from vault: Decrypt back to plaintext / standard storage (fail closed on error)
 			if _, err := os.Stat(origPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
+				isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+				if err != nil {
+					return false, fmt.Errorf("failed checking encryption state for document %d original: %w", docID, err)
+				}
 				if isEnc {
-					_ = crypto.DecryptVaultFile(origPath, origPath, vmek)
+					if err := crypto.DecryptVaultFile(origPath, origPath, vmek); err != nil {
+						return false, fmt.Errorf("failed decrypting document %d original from vault: %w", docID, err)
+					}
 				}
 			}
 			if archName.Valid && archName.String != "" {
 				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
 				if _, err := os.Stat(archPath); err == nil {
-					isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
+					isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+					if err != nil {
+						return false, fmt.Errorf("failed checking encryption state for document %d archive: %w", docID, err)
+					}
 					if isEnc {
-						_ = crypto.DecryptVaultFile(archPath, archPath, vmek)
+						if err := crypto.DecryptVaultFile(archPath, archPath, vmek); err != nil {
+							return false, fmt.Errorf("failed decrypting document %d archive from vault: %w", docID, err)
+						}
 					}
 				}
 			}

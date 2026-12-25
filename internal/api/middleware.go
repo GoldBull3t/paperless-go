@@ -55,17 +55,6 @@ func AuthMiddleware(authSvc *auth.Service) func(http.Handler) http.Handler {
 					authMethod = "cookie"
 				}
 
-				if _, err := r.Cookie("sessionid"); err != nil && user.AuthToken != nil {
-					http.SetCookie(w, &http.Cookie{
-						Name:     "sessionid",
-						Value:    *user.AuthToken,
-						Path:     "/",
-						HttpOnly: true,
-						Secure:   isSecure,
-						SameSite: http.SameSiteLaxMode,
-					})
-				}
-
 				ctx := context.WithValue(r.Context(), UserContextKey, user)
 				ctx = context.WithValue(ctx, AuthMethodContextKey, authMethod)
 				next.ServeHTTP(w, r.WithContext(ctx))

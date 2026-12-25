@@ -39,6 +39,12 @@ func NewScanHandler(db *database.DB, cfg *config.Config, c *consumer.Consumer, q
 func (h *ScanHandler) GetScanners(w http.ResponseWriter, r *http.Request) {
 	testURL := r.URL.Query().Get("url")
 	if testURL != "" {
+		if user := GetUserFromContext(r.Context()); user != nil && !user.IsSuperuser {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail": "Only superusers can probe scanner URLs."}`))
+			return
+		}
 		info, err := h.client.QueryCapabilities(testURL)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -327,6 +333,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>Network Scanner - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
@@ -347,13 +354,19 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 				--bg-app: #121315;
 				--bg-card: #242529;
 				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
+				--text-muted: #cbd5e1;
+				--bs-secondary-color: #cbd5e1;
+				--bs-body-color: #e2e8f0;
+				--bs-body-bg: #121315;
 				--border-color: #34373d;
 				--primary-color: #1f7a2d;
 				--primary-hover: #279939;
 				--primary-focus-shadow: rgba(31, 122, 45, 0.35);
 				--input-bg: #1c1d21;
 			}
+		}
+		@media (prefers-reduced-motion: reduce) {
+			*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 		}
 		body {
 			background-color: var(--bg-app);
@@ -418,16 +431,19 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			<span class="fw-bold fs-5">Paperless-ngx</span>
 			<span class="badge bg-secondary ms-1">Scanner Portal</span>
 		</div>
-		<a href="/" class="btn btn-outline-secondary btn-sm">
-			&larr; Back to Dashboard
-		</a>
+		<div class="d-flex gap-2">
+			<a href="/vault" class="btn btn-outline-secondary btn-sm">Vault</a>
+			<a href="/" class="btn btn-outline-secondary btn-sm">
+				&larr; Back to Dashboard
+			</a>
+		</div>
 	</header>
 
 	<main class="container py-4" style="max-width: 680px;">
 		<div class="card-scan">
 			<div class="d-flex align-items-center justify-content-between mb-3">
 				<div>
-					<h2 class="h4 mb-1">eSCL Driverless Network Scanner</h2>
+					<h1 class="h4 mb-1">eSCL Driverless Network Scanner</h1>
 					<p class="text-muted small mb-0">Directly scan from network multifunction printers using open eSCL 2.0 standard protocol.</p>
 				</div>
 				<button type="button" class="btn btn-outline-secondary btn-sm" id="btnToggleAddScanner">
@@ -439,14 +455,16 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			<div class="card p-3 mb-4 border-dashed" id="addScannerCard" style="display:none; background:rgba(0,0,0,0.02);">
 				<div class="d-flex align-items-center justify-content-between mb-2">
 					<h6 class="mb-0 fw-bold">Register Network Scanner</h6>
-					<button type="button" class="btn-close btn-sm" id="btnCloseAddScanner"></button>
+					<button type="button" class="btn-close btn-sm" id="btnCloseAddScanner" aria-label="Close add scanner panel"></button>
 				</div>
 				<p class="small text-muted mb-3">Enter the IP or hostname of an eSCL / PWG compatible network scanner or printer.</p>
 				<div class="row g-2 mb-2">
 					<div class="col-sm-5">
+						<label class="visually-hidden" for="newScannerName">Scanner Name</label>
 						<input type="text" class="form-control form-control-sm" id="newScannerName" placeholder="Scanner Name (Optional)">
 					</div>
 					<div class="col-sm-7">
+						<label class="visually-hidden" for="newScannerUrl">Scanner URL</label>
 						<input type="url" class="form-control form-control-sm" id="newScannerUrl" placeholder="http://192.168.1.100:8080/eSCL" required>
 					</div>
 				</div>
@@ -733,12 +751,30 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 
 							if (t && t.status === 'SUCCESS') {
 								const docId = (t.related_document_ids && t.related_document_ids[0]) || t.related_document;
-								resultContainer.innerHTML = '<div class="alert alert-success d-flex align-items-center justify-content-between p-3">' +
-									'<div><strong>Scan complete!</strong> Document successfully ingested and OCR indexed.</div>' +
-									(docId ? '<a href="/documents/' + docId + '/" class="btn btn-sm btn-success ms-3 text-nowrap">View Document</a>' : '') +
-									'</div>';
+								resultContainer.textContent = '';
+								const alertDiv = document.createElement('div');
+								alertDiv.className = 'alert alert-success d-flex align-items-center justify-content-between p-3';
+								const msgDiv = document.createElement('div');
+								const strongEl = document.createElement('strong');
+								strongEl.textContent = 'Scan complete! ';
+								msgDiv.appendChild(strongEl);
+								msgDiv.appendChild(document.createTextNode('Document successfully ingested and OCR indexed.'));
+								alertDiv.appendChild(msgDiv);
+								const safeDocId = parseInt(docId, 10);
+								if (Number.isInteger(safeDocId) && safeDocId > 0) {
+									const link = document.createElement('a');
+									link.href = '/documents/' + safeDocId + '/';
+									link.className = 'btn btn-sm btn-success ms-3 text-nowrap';
+									link.textContent = 'View Document';
+									alertDiv.appendChild(link);
+								}
+								resultContainer.appendChild(alertDiv);
 							} else {
-								resultContainer.innerHTML = '<div class="alert alert-danger p-3">Scan failed: ' + (t ? (t.result || 'Unknown error') : 'Timeout') + '</div>';
+								resultContainer.textContent = '';
+								const alertDiv = document.createElement('div');
+								alertDiv.className = 'alert alert-danger p-3';
+								alertDiv.textContent = 'Scan failed: ' + (t ? (t.result || 'Unknown error') : 'Timeout');
+								resultContainer.appendChild(alertDiv);
 							}
 						}
 					} catch (pollErr) {
@@ -751,19 +787,16 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 				startText.textContent = 'Start Scan & Ingest';
 				progressContainer.style.display = 'none';
 				resultContainer.style.display = 'block';
-				resultContainer.innerHTML = '<div class="alert alert-danger p-3">Failed initiating scan: ' + err.message + '</div>';
+				resultContainer.textContent = '';
+				const alertDiv = document.createElement('div');
+				alertDiv.className = 'alert alert-danger p-3';
+				alertDiv.textContent = 'Failed initiating scan: ' + (err && err.message ? err.message : 'Unknown error');
+				resultContainer.appendChild(alertDiv);
 			}
 		});
 
 		// Init scanners
 		loadScanners();
-	</script>
-				startText.textContent = 'Start Scan & Ingest';
-				progressContainer.style.display = 'none';
-				resultContainer.style.display = 'block';
-				resultContainer.innerHTML = '<div class="alert alert-danger p-3">Failed to trigger scan: ' + err.message + '</div>';
-			}
-		});
 	</script>
 </body>
 </html>`

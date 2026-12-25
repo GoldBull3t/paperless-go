@@ -577,6 +577,7 @@ func NewRouter(
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>Page Not Found - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
@@ -595,7 +596,10 @@ func NewRouter(
 				--bg-app: #121315;
 				--bg-card: #242529;
 				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
+				--text-muted: #cbd5e1;
+				--bs-secondary-color: #cbd5e1;
+				--bs-body-color: #e2e8f0;
+				--bs-body-bg: #121315;
 				--border-color: #34373d;
 				--primary-color: #1f7a2d;
 				--primary-hover: #279939;

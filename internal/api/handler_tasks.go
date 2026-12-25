@@ -1,14 +1,12 @@
 package api
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"paperless-go/internal/database"
 	"paperless-go/internal/models"
@@ -243,28 +241,21 @@ func (h *TasksHandler) Active(w http.ResponseWriter, r *http.Request) {
 
 // Run manually dispatches a background task (POST /api/tasks/run/)
 func (h *TasksHandler) Run(w http.ResponseWriter, r *http.Request) {
+	if user := GetUserFromContext(r.Context()); user != nil && !user.IsSuperuser {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "Only superusers can run manual tasks."}`))
+		return
+	}
 	var input struct {
 		TaskType string `json:"task_type"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&input)
-	if input.TaskType == "" {
-		input.TaskType = "train_classifier"
-	}
-
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	taskUUID := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-
-	now := time.Now()
-	_, _ = h.db.Exec(`
-		INSERT INTO tasks (task_id, type, status, task_name, date_created, date_done, result, acknowledged)
-		VALUES (?, ?, 'SUCCESS', ?, ?, ?, 'Success', 0)
-	`, taskUUID, input.TaskType, fmt.Sprintf("Run %s", input.TaskType), now, now)
-
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotImplemented)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"task_id": taskUUID,
-		"result":  "OK",
+		"detail":    "Manual task execution via /api/tasks/run/ is not implemented.",
+		"task_type": input.TaskType,
 	})
 }
 

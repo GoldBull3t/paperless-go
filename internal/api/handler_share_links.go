@@ -411,12 +411,13 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>Link Expired - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
 	<style>
 		:root { --bg-app: #f4f6f8; --card-bg: #fff; --text-color: #212529; --border: #dee2e6; }
-		@media (prefers-color-scheme: dark) { :root { --bg-app: #121315; --card-bg: #242529; --text-color: #e2e8f0; --border: #34373d; } }
+		@media (prefers-color-scheme: dark) { :root { --bg-app: #121315; --card-bg: #242529; --text-color: #e2e8f0; --bs-secondary-color: #cbd5e1; --bs-body-color: #e2e8f0; --bs-body-bg: #121315; --border: #34373d; } }
 		body { background: var(--bg-app); color: var(--text-color); display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; font-family: system-ui, sans-serif; }
 		.card-box { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 2.5rem; text-align: center; max-width: 440px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
 	</style>
@@ -525,6 +526,7 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<script>(function(){if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches){document.documentElement.setAttribute('data-bs-theme','dark');}})();</script>
 	<title>%s - Paperless-ngx Shared Document</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
@@ -543,7 +545,10 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 				--bg-app: #121315;
 				--bg-nav: #242529;
 				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
+				--text-muted: #cbd5e1;
+				--bs-secondary-color: #cbd5e1;
+				--bs-body-color: #e2e8f0;
+				--bs-body-bg: #121315;
 				--border-color: #34373d;
 				--primary-color: #1f7a2d;
 				--primary-hover: #279939;

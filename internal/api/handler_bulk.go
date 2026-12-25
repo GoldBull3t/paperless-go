@@ -164,7 +164,7 @@ func (h *BulkObjectsHandler) BulkEditObjects(w http.ResponseWriter, r *http.Requ
 					if _, err := tx.ExecContext(r.Context(), "DELETE FROM custom_fields WHERE id = ?", id); err != nil {
 						return fmt.Errorf("failed to delete custom_field %d: %w", id, err)
 					}
-					if _, err := tx.ExecContext(r.Context(), "DELETE FROM document_custom_fields WHERE custom_field_id = ?", id); err != nil {
+					if _, err := tx.ExecContext(r.Context(), "DELETE FROM document_custom_fields WHERE field_id = ?", id); err != nil {
 						return fmt.Errorf("failed to remove document relations for custom_field %d: %w", id, err)
 					}
 				}
