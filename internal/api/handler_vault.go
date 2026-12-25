@@ -512,9 +512,12 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			<span class="fw-bold fs-5">Paperless-ngx</span>
 			<span class="badge bg-secondary ms-1">Security Vault</span>
 		</div>
-		<a href="/" class="btn btn-outline-secondary btn-sm">
-			` + stdhtml.EscapeString(ps.BackToDashboard) + `
-		</a>
+		<nav class="d-flex align-items-center gap-2" aria-label="Portal navigation">
+			<a href="/scan" class="btn btn-outline-secondary btn-sm">Scanner</a>
+			<a href="/" class="btn btn-outline-secondary btn-sm">
+				` + stdhtml.EscapeString(ps.BackToDashboard) + `
+			</a>
+		</nav>
 	</header>
 
 	<main class="container py-5" style="max-width: 680px;">

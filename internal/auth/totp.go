@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"strings"
@@ -93,13 +95,18 @@ func CalculateTOTP(secret string, t time.Time) (string, error) {
 
 // VerifyCode verifies a TOTP code against a secret within a ±1 time step tolerance (90s window)
 func VerifyCode(secret, code string) bool {
+	ok, _ := VerifyCodeStep(secret, code)
+	return ok
+}
+
+// VerifyCodeStep verifies a TOTP code and returns the matched 30-second time step for replay prevention.
+func VerifyCodeStep(secret, code string) (bool, int64) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return false, 0
 	}
 
 	now := time.Now()
-	// Check current, previous, and next time windows to account for slight clock drift
 	windows := []time.Time{
 		now,
 		now.Add(-30 * time.Second),
@@ -109,11 +116,27 @@ func VerifyCode(secret, code string) bool {
 	for _, w := range windows {
 		expected, err := CalculateTOTP(secret, w)
 		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
-			return true
+			return true, w.Unix() / 30
 		}
 	}
 
-	return false
+	return false, 0
+}
+
+// HashRecoveryCode normalizes and hashes a single recovery code using SHA-256.
+func HashRecoveryCode(code string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(strings.ToLower(code)), "-", "")
+	sum := sha256.Sum256([]byte("paperless-recovery-v1:" + normalized))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// HashRecoveryCodes returns SHA-256 hashed entries for persistent database storage.
+func HashRecoveryCodes(codes []string) []string {
+	hashed := make([]string, len(codes))
+	for i, c := range codes {
+		hashed[i] = HashRecoveryCode(c)
+	}
+	return hashed
 }
 
 // GenerateRecoveryCodes produces 8 16-character backup recovery codes

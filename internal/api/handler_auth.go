@@ -23,8 +23,11 @@ type mfaChallenge struct {
 	UserID    int
 	Username  string
 	Remember  bool
+	Attempts  int
 	ExpiresAt time.Time
 }
+
+const maxMFAChallengeAttempts = 5
 
 type AuthHandler struct {
 	db             *database.DB
@@ -35,6 +38,7 @@ type AuthHandler struct {
 	mu             sync.Mutex
 	mfaChallenges  map[string]mfaChallenge
 	pendingTOTP    map[int]string
+	lastTOTPWindow map[int]int64
 }
 
 func NewAuthHandler(db *database.DB, authSvc *auth.Service, oidcClient *oidc.Client) *AuthHandler {
@@ -46,7 +50,25 @@ func NewAuthHandler(db *database.DB, authSvc *auth.Service, oidcClient *oidc.Cli
 		oidcAutoCreate: true,
 		mfaChallenges:  make(map[string]mfaChallenge),
 		pendingTOTP:    make(map[int]string),
+		lastTOTPWindow: make(map[int]int64),
 	}
+}
+
+func (h *AuthHandler) verifyTOTPAntiReplay(userID int, secret, code string) bool {
+	valid, step := auth.VerifyCodeStep(secret, code)
+	if !valid {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lastTOTPWindow == nil {
+		h.lastTOTPWindow = make(map[int]int64)
+	}
+	if last, exists := h.lastTOTPWindow[userID]; exists && step <= last {
+		return false
+	}
+	h.lastTOTPWindow[userID] = step
+	return true
 }
 
 func (h *AuthHandler) SetOIDCAutoCreate(allow bool) {
@@ -142,7 +164,7 @@ func (h *AuthHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		valid := auth.VerifyCode(totpSecret, code)
+		valid := h.verifyTOTPAntiReplay(id, totpSecret, code)
 		if !valid {
 			consumed, newJSON := auth.VerifyAndConsumeRecoveryCode(recoveryJSON, code)
 			if consumed {
@@ -303,7 +325,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			valid := auth.VerifyCode(totpSecret, code)
+			valid := h.verifyTOTPAntiReplay(id, totpSecret, code)
 			if !valid {
 				consumed, newJSON := auth.VerifyAndConsumeRecoveryCode(recoveryJSON, code)
 				if consumed {
@@ -314,13 +336,27 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 
 			if !valid {
 				h.rateLimiter.RecordFailure(clientIP)
-				if mfaToken == "" {
+				if mfaToken != "" {
+					h.mu.Lock()
+					if ch, ok := h.mfaChallenges[mfaToken]; ok {
+						ch.Attempts++
+						if ch.Attempts >= maxMFAChallengeAttempts {
+							delete(h.mfaChallenges, mfaToken)
+							h.mu.Unlock()
+							h.renderLoginForm(w, "Too many invalid two-factor attempts. Please sign in again.", next, false, "", "", false)
+							return
+						}
+						h.mfaChallenges[mfaToken] = ch
+					}
+					h.mu.Unlock()
+				} else {
 					mfaToken = auth.GenerateToken(32)
 					h.mu.Lock()
 					h.storeMFAChallengeLocked(mfaToken, mfaChallenge{
 						UserID:    id,
 						Username:  username,
 						Remember:  remember,
+						Attempts:  1,
 						ExpiresAt: time.Now().Add(5 * time.Minute),
 					})
 					h.mu.Unlock()
@@ -408,7 +444,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 			%s
 
 			<div class="form-floating mb-3">
-				<input type="text" class="form-control" id="id_code" name="code" placeholder="6-digit code or recovery code" required autofocus autocomplete="one-time-code" maxlength="24">
+				<input type="text" class="form-control" id="id_code" name="code" placeholder="6-digit code or recovery code" required autofocus autocomplete="one-time-code" inputmode="text" maxlength="24">
 				<label for="id_code">Authentication / Recovery Code</label>
 			</div>
 
@@ -694,6 +730,13 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 			});
 		}
 
+		const codeInput = document.getElementById('id_code');
+		if (codeInput) {
+			codeInput.addEventListener('input', () => {
+				codeInput.value = codeInput.value.replace(/\s+/g, '');
+			});
+		}
+
 		if (form && submitBtn) {
 			form.addEventListener('submit', () => {
 				submitBtn.disabled = true;
@@ -897,7 +940,7 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	recoveryCodes := auth.GenerateRecoveryCodes()
-	recJSON, _ := json.Marshal(recoveryCodes)
+	recJSON, _ := json.Marshal(auth.HashRecoveryCodes(recoveryCodes))
 
 	_, err := h.db.Exec(`
 		UPDATE users

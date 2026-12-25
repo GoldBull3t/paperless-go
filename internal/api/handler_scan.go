@@ -432,9 +432,12 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			<span class="fw-bold fs-5">Paperless-ngx</span>
 			<span class="badge bg-secondary ms-1">Scanner Portal</span>
 		</div>
-		<a href="/" class="btn btn-outline-secondary btn-sm">
-			` + ps.BackToDashboard + `
-		</a>
+		<nav class="d-flex align-items-center gap-2" aria-label="Portal navigation">
+			<a href="/vault" class="btn btn-outline-secondary btn-sm">Vault</a>
+			<a href="/" class="btn btn-outline-secondary btn-sm">
+				` + ps.BackToDashboard + `
+			</a>
+		</nav>
 	</header>
 
 	<main class="container py-4" style="max-width: 680px;">

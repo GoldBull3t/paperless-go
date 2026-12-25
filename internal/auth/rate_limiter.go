@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -32,8 +33,16 @@ func VerifyAndConsumeRecoveryCode(codesJSON, code string) (bool, string) {
 	}
 
 	matchedIndex := -1
+	candidateHash := HashRecoveryCode(cleanCode)
 	for i, c := range codes {
-		if strings.TrimSpace(strings.ToLower(c)) == cleanCode {
+		entry := strings.TrimSpace(strings.ToLower(c))
+		if strings.HasPrefix(entry, "sha256:") {
+			if subtle.ConstantTimeCompare([]byte(entry), []byte(candidateHash)) == 1 {
+				matchedIndex = i
+				break
+			}
+		} else if subtle.ConstantTimeCompare([]byte(entry), []byte(cleanCode)) == 1 {
+			// Legacy plaintext fallback
 			matchedIndex = i
 			break
 		}
