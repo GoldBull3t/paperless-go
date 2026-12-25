@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
@@ -107,7 +108,7 @@ func VerifyCode(secret, code string) bool {
 
 	for _, w := range windows {
 		expected, err := CalculateTOTP(secret, w)
-		if err == nil && expected == code {
+		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
 			return true
 		}
 	}

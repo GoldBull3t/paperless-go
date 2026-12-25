@@ -120,21 +120,33 @@ func (h *WebSocketHub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *WebSocketHub) broadcastBytes(data []byte) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
+	conns := make([]*websocket.Conn, 0, len(h.clients))
 	for conn := range h.clients {
+		conns = append(conns, conn)
+	}
+	h.mu.Unlock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for _, conn := range conns {
+		_ = conn.SetWriteDeadline(deadline)
 		_ = conn.WriteMessage(websocket.TextMessage, data)
 	}
 }
 
 func (h *WebSocketHub) broadcastBytesForOwner(data []byte, ownerID *int) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
+	var targets []*websocket.Conn
 	for conn, info := range h.clients {
 		if ownerID == nil || info.isSuperuser || info.userID == 0 || info.userID == *ownerID {
-			_ = conn.WriteMessage(websocket.TextMessage, data)
+			targets = append(targets, conn)
 		}
+	}
+	h.mu.Unlock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for _, conn := range targets {
+		_ = conn.SetWriteDeadline(deadline)
+		_ = conn.WriteMessage(websocket.TextMessage, data)
 	}
 }
 

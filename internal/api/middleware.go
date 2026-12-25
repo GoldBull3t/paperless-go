@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
+	"os"
 	"strings"
 
 	"paperless-go/internal/auth"
@@ -34,7 +36,7 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 func AuthMiddleware(authSvc *auth.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+			isSecure := r.TLS != nil || (os.Getenv("PAPERLESS_TRUSTED_PROXIES") != "" && r.Header.Get("X-Forwarded-Proto") == "https")
 
 			// Ensure CSRF cookie exists (Angular reads csrftoken cookie to set X-CSRFToken header)
 			if _, err := r.Cookie("csrftoken"); err != nil {
@@ -104,7 +106,7 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 		if _, err := r.Cookie("sessionid"); err == nil {
 			csrfCookie, err := r.Cookie("csrftoken")
 			csrfHeader := r.Header.Get("X-CSRFToken")
-			if err != nil || csrfCookie.Value == "" || csrfHeader == "" || csrfCookie.Value != csrfHeader {
+			if err != nil || csrfCookie.Value == "" || csrfHeader == "" || subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(csrfHeader)) != 1 {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"detail": "CSRF Failed: CSRF token missing or incorrect."}`))

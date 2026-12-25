@@ -239,3 +239,69 @@ func TestVault_AutoLockExpiration(t *testing.T) {
 		t.Errorf("Expected vault to auto-lock after expiration time")
 	}
 }
+
+func TestVault_RotateKeyRotatesRecoveryAndShredsThumb(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := database.Open(filepath.Join(tmpDir, "rotate_rec.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	mediaDir := filepath.Join(tmpDir, "media")
+	origDir := filepath.Join(mediaDir, "documents", "originals")
+	thumbDir := filepath.Join(mediaDir, "documents", "thumbnails")
+	_ = os.MkdirAll(origDir, 0755)
+	_ = os.MkdirAll(thumbDir, 0755)
+
+	vm := NewVaultManager(db, mediaDir)
+	oldRecKey, err := vm.SetupForUser("InitialMaster2026!", 15, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vm.IsUnlockedForUser(42) || vm.IsUnlockedForUser(99) {
+		t.Fatalf("SetupForUser did not enforce per-user vault isolation")
+	}
+
+	res, err := db.Exec("INSERT INTO documents (title, original_filename, checksum, mime_type) VALUES ('Secret', 'sec.pdf', 'chk-r', 'application/pdf')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docID64, _ := res.LastInsertId()
+	docID := int(docID64)
+
+	origPath := filepath.Join(origDir, fmt.Sprintf("%07d.pdf", docID))
+	thumbPath := filepath.Join(thumbDir, fmt.Sprintf("%07d.png", docID))
+	plain := "TOP SECRET ROTATION TEST"
+	_ = os.WriteFile(origPath, []byte(plain), 0644)
+	_ = os.WriteFile(thumbPath, []byte("plaintext-thumb-bytes"), 0644)
+
+	if _, err := vm.ToggleDocument(docID); err != nil {
+		t.Fatalf("ToggleDocument failed: %v", err)
+	}
+	if _, err := os.Stat(thumbPath); !os.IsNotExist(err) {
+		t.Fatalf("Expected plaintext thumbnail to be shredded on vault lock-in")
+	}
+
+	count, newRecKey, err := vm.RotateVaultKeyWithRecovery("InitialMaster2026!", mediaDir)
+	if err != nil || count != 1 || newRecKey == "" || newRecKey == oldRecKey {
+		t.Fatalf("RotateVaultKeyWithRecovery failed: count=%d newRecKey=%q err=%v", count, newRecKey, err)
+	}
+
+	vm.Lock()
+	if err := vm.RecoverForUser(oldRecKey, "NewPass123!", 42); err == nil {
+		t.Fatalf("Expected old recovery key to be rejected after VMEK rotation")
+	}
+	if err := vm.RecoverForUser(newRecKey, "NewPass123!", 42); err != nil {
+		t.Fatalf("Expected new recovery key to succeed after VMEK rotation: %v", err)
+	}
+	s, err := vm.OpenDecryptedStream(origPath)
+	if err != nil {
+		t.Fatalf("OpenDecryptedStream failed after recovery: %v", err)
+	}
+	got, _ := io.ReadAll(s)
+	_ = s.Close()
+	if string(got) != plain {
+		t.Fatalf("Decrypted content mismatch: got %q want %q", string(got), plain)
+	}
+}

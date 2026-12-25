@@ -18,6 +18,7 @@ import (
 )
 
 func TestNetworkScannersAPI_CRUDAndTriggerScan(t *testing.T) {
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "true")
 	tmpDir := t.TempDir()
 	db, err := database.Open(filepath.Join(tmpDir, "test_scanner.db"))
 	if err != nil {

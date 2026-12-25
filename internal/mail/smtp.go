@@ -124,6 +124,8 @@ func SendEmail(cfg SMTPConfig, to []string, subject, body string, attachments []
 			if err := client.StartTLS(&tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
 				return fmt.Errorf("SMTP STARTTLS failed: %w", err)
 			}
+		} else {
+			return fmt.Errorf("SMTP server %s does not advertise STARTTLS (refusing plaintext connection when TLS is required)", addr)
 		}
 	}
 

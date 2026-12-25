@@ -17,15 +17,31 @@ import (
 	"paperless-go/internal/consumer"
 	"paperless-go/internal/database"
 	"paperless-go/internal/models"
+	"paperless-go/internal/vault"
 )
 
 type SearchHandler struct {
 	db       *database.DB
 	consumer *consumer.Consumer
+	vm       *vault.VaultManager
 }
 
 func NewSearchHandler(db *database.DB, consumer *consumer.Consumer) *SearchHandler {
 	return &SearchHandler{db: db, consumer: consumer}
+}
+
+func (h *SearchHandler) SetVaultManager(vm *vault.VaultManager) {
+	h.vm = vm
+}
+
+func (h *SearchHandler) isVaultLockedFor(user *models.User) bool {
+	if h.vm == nil {
+		return false
+	}
+	if user == nil {
+		return !h.vm.IsUnlocked()
+	}
+	return !h.vm.IsUnlockedForUser(user.ID)
 }
 
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +60,16 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 			qEmbs, err := h.consumer.GetAIProvider().Embed(ctx, []string{query})
 			if err == nil && len(qEmbs) > 0 {
 				qVec := qEmbs[0]
-				embRows, err := h.db.Query("SELECT document_id, embedding_json FROM document_embeddings")
+				embRows, err := h.db.Query(`
+					SELECT de.document_id, de.embedding_json
+					FROM document_embeddings de
+					JOIN documents d ON d.id = de.document_id
+					WHERE d.deleted_at IS NULL` + func() string {
+					if h.isVaultLockedFor(user) {
+						return " AND d.is_vault = 0"
+					}
+					return ""
+				}())
 				if err == nil {
 					defer embRows.Close()
 					type scoredDoc struct {
@@ -83,6 +108,10 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		if user != nil && !user.IsSuperuser {
 			docOwnerFilter = " AND (d.owner_id IS NULL OR d.owner_id = ?)"
 		}
+		vaultFilter := ""
+		if h.isVaultLockedFor(user) {
+			vaultFilter = " AND d.is_vault = 0"
+		}
 
 		semanticClause := ""
 		if len(semanticDocIDs) > 0 {
@@ -104,9 +133,9 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				       d.created, d.modified, d.added, d.archive_serial_number, d.original_filename, d.archive_filename,
 				       d.mime_type, d.owner_id, d.page_count
 				FROM documents d
-				WHERE d.deleted_at IS NULL AND (d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?) OR d.title LIKE ?%s)%s
+				WHERE d.deleted_at IS NULL%s AND (d.id IN (SELECT rowid FROM documents_fts WHERE documents_fts MATCH ?) OR d.title LIKE ?%s)%s
 				ORDER BY (SELECT bm25(documents_fts, 5.0, 1.0) FROM documents_fts WHERE documents_fts.rowid = d.id AND documents_fts MATCH ?) ASC, d.created DESC LIMIT 10
-			`, semanticClause, docOwnerFilter), docArgs...)
+			`, vaultFilter, semanticClause, docOwnerFilter), docArgs...)
 		} else {
 			docArgs = append(docArgs, likeQuery, likeQuery)
 			if user != nil && !user.IsSuperuser {
@@ -117,9 +146,9 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				       d.created, d.modified, d.added, d.archive_serial_number, d.original_filename, d.archive_filename,
 				       d.mime_type, d.owner_id, d.page_count
 				FROM documents d
-				WHERE d.deleted_at IS NULL AND (d.title LIKE ? OR d.content LIKE ?%s)%s
+				WHERE d.deleted_at IS NULL%s AND (d.title LIKE ? OR d.content LIKE ?%s)%s
 				ORDER BY d.created DESC LIMIT 10
-			`, semanticClause, docOwnerFilter), docArgs...)
+			`, vaultFilter, semanticClause, docOwnerFilter), docArgs...)
 		}
 
 		if err == nil {
@@ -176,8 +205,9 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		BuildSearchHits(h.db, docPtrs, query)
 
 		for i := range docs {
-			if len(docs[i].Content) > 100 {
-				docs[i].Content = docs[i].Content[:100] + "..."
+			runes := []rune(docs[i].Content)
+			if len(runes) > 100 {
+				docs[i].Content = string(runes[:100]) + "..."
 			}
 		}
 	}
@@ -481,10 +511,14 @@ func (h *SearchHandler) Autocomplete(w http.ResponseWriter, r *http.Request) {
 			docOwnerFilter = " AND (owner_id IS NULL OR owner_id = ?)"
 			docArgs = append(docArgs, user.ID)
 		}
+		vaultFilter := ""
+		if h.isVaultLockedFor(user) {
+			vaultFilter = " AND is_vault = 0"
+		}
 
 		rows, err := h.db.Query(fmt.Sprintf(`
-			SELECT DISTINCT title FROM documents WHERE deleted_at IS NULL AND title LIKE ?%s LIMIT 5
-		`, docOwnerFilter), docArgs...)
+			SELECT DISTINCT title FROM documents WHERE deleted_at IS NULL%s AND title LIKE ?%s LIMIT 5
+		`, vaultFilter, docOwnerFilter), docArgs...)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -548,11 +582,11 @@ func (h *SearchHandler) Autocomplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Terms from indexed document content
+		// Terms from indexed document content (excluding locked vault docs)
 		rowsContent, err := h.db.Query(fmt.Sprintf(`
 			SELECT content FROM documents
-			WHERE deleted_at IS NULL AND content LIKE ?%s LIMIT 5
-		`, docOwnerFilter), docArgs...)
+			WHERE deleted_at IS NULL%s AND content LIKE ?%s LIMIT 5
+		`, vaultFilter, docOwnerFilter), docArgs...)
 		if err == nil {
 			defer rowsContent.Close()
 			lowerTerm := strings.ToLower(term)

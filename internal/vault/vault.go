@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -264,9 +265,26 @@ func (v *VaultManager) Setup(masterPassword string, autoLockMinutes int) (string
 	v.vmek = vmek
 	v.isUnlocked = true
 	v.unlockedUntil = time.Now().Add(time.Duration(autoLockMinutes) * time.Minute)
+	v.unlockedUserID = 0
 	v.mu.Unlock()
 
 	return formattedRecKey, nil
+}
+
+// SetupForUser initializes the vault and scopes the unlocked session to userID.
+func (v *VaultManager) SetupForUser(masterPassword string, autoLockMinutes, userID int) (string, error) {
+	recKey, err := v.Setup(masterPassword, autoLockMinutes)
+	if err == nil {
+		v.SetUnlockedUserID(userID)
+	}
+	return recKey, err
+}
+
+// SetUnlockedUserID binds the active unlocked vault session to a specific user ID.
+func (v *VaultManager) SetUnlockedUserID(userID int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.unlockedUserID = userID
 }
 
 // Unlock verifies master password, unseals the VMEK into memory, and resets the auto-lock window.
@@ -297,7 +315,7 @@ func (v *VaultManager) Unlock(masterPassword string) (bool, int, error) {
 	defer zeroize(encKey)
 
 	computedVerifier := hashKey(authKey)
-	if computedVerifier != verifier {
+	if subtle.ConstantTimeCompare([]byte(computedVerifier), []byte(verifier)) != 1 {
 		return false, 0, ErrInvalidPassword
 	}
 
@@ -567,56 +585,88 @@ func (v *VaultManager) Recover(recoveryKey, newMasterPassword string) error {
 	copy(v.vmek, vmek)
 	v.isUnlocked = true
 	v.unlockedUntil = time.Now().Add(time.Duration(mins) * time.Minute)
+	v.unlockedUserID = 0
 	v.mu.Unlock()
 
 	return nil
 }
 
+// RecoverForUser recovers the vault and scopes the unlocked session to userID.
+func (v *VaultManager) RecoverForUser(recoveryKey, newMasterPassword string, userID int) error {
+	if err := v.Recover(recoveryKey, newMasterPassword); err != nil {
+		return err
+	}
+	v.SetUnlockedUserID(userID)
+	return nil
+}
+
 // RotateVaultKey generates a new VMEK, re-encrypts all physical documents marked as is_vault = 1
-// from vmek_v1 to vmek_v2, and updates vault_config.
+// from vmek_v1 to vmek_v2, rotates the emergency recovery key, and updates vault_config.
 func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (int, error) {
+	count, _, err := v.RotateVaultKeyWithRecovery(masterPassword, mediaDir)
+	return count, err
+}
+
+// RotateVaultKeyWithRecovery performs atomic-per-file key rotation, fails loudly on crypto errors,
+// and generates a fresh Emergency Recovery Key wrapped with the new VMEK.
+func (v *VaultManager) RotateVaultKeyWithRecovery(masterPassword string, mediaDir string) (int, string, error) {
 	ok, _, err := v.Unlock(masterPassword)
 	if !ok || err != nil {
-		return 0, fmt.Errorf("authentication failed: %w", err)
+		return 0, "", fmt.Errorf("authentication failed: %w", err)
 	}
 
 	oldVMEK, err := v.GetActiveVMEK()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer zeroize(oldVMEK)
 
 	// Generate new VMEK_v2
 	newVMEK := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, newVMEK); err != nil {
-		return 0, fmt.Errorf("failed generating new VMEK: %w", err)
+		return 0, "", fmt.Errorf("failed generating new VMEK: %w", err)
 	}
 	defer zeroize(newVMEK)
 
-	// Retrieve salt and recovery salt to re-wrap newVMEK
-	var saltHex, recSaltHex string
+	// Retrieve salt to re-wrap newVMEK
+	var saltHex string
 	var currentKeyVersion int
-	err = v.db.QueryRow("SELECT salt_hex, recovery_salt_hex, COALESCE(key_version, 1) FROM vault_config WHERE id = 1").Scan(&saltHex, &recSaltHex, &currentKeyVersion)
+	err = v.db.QueryRow("SELECT salt_hex, COALESCE(key_version, 1) FROM vault_config WHERE id = 1").Scan(&saltHex, &currentKeyVersion)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	salt, _ := hex.DecodeString(saltHex)
+	salt, err := hex.DecodeString(saltHex)
+	if err != nil {
+		return 0, "", fmt.Errorf("invalid vault salt: %w", err)
+	}
 	_, encKey, err := deriveKeys(masterPassword, salt)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer zeroize(encKey)
 
 	newWrappedVMEK, err := wrapKey(newVMEK, encKey)
 	if err != nil {
-		return 0, err
+		return 0, "", err
+	}
+
+	// Generate fresh Emergency Recovery Key wrapped with newVMEK so recovery never breaks post-rotation
+	rawRecKey, formattedRecKey, newRecSalt, err := generateRecoveryKey()
+	if err != nil {
+		return 0, "", fmt.Errorf("failed generating new recovery key: %w", err)
+	}
+	derivedNewRecKey := deriveRecoveryKey(rawRecKey, newRecSalt)
+	defer zeroize(derivedNewRecKey)
+	newWrappedRecVMEK, err := wrapKey(newVMEK, derivedNewRecKey)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed wrapping new VMEK with recovery key: %w", err)
 	}
 
 	// Re-encrypt all vault-protected document files on physical disk
 	rows, err := v.db.Query("SELECT id, original_filename, archive_filename FROM documents WHERE is_vault = 1")
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer rows.Close()
 
@@ -632,6 +682,9 @@ func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (i
 			docsToRotate = append(docsToRotate, df)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return 0, "", err
+	}
 	rows.Close()
 
 	reencryptedCount := 0
@@ -641,42 +694,60 @@ func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (i
 		ext := filepath.Ext(df.origName)
 		origPath := filepath.Join(mediaDir, "documents", "originals", fmt.Sprintf("%07d%s", df.id, ext))
 		if _, err := os.Stat(origPath); err == nil {
-			isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
+			isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+			if err != nil {
+				return reencryptedCount, "", fmt.Errorf("failed checking encryption state for doc %d: %w", df.id, err)
+			}
 			if isEnc {
 				tmpDecrypted := origPath + ".rekey_tmp"
-				if err := crypto.DecryptVaultFile(origPath, tmpDecrypted, oldVMEK); err == nil {
-					_ = crypto.EncryptVaultFile(tmpDecrypted, origPath, newVMEK)
+				if err := crypto.DecryptVaultFile(origPath, tmpDecrypted, oldVMEK); err != nil {
 					_ = crypto.ShredFile(tmpDecrypted)
+					return reencryptedCount, "", fmt.Errorf("failed decrypting doc %d during rotation: %w", df.id, err)
 				}
+				if err := crypto.EncryptVaultFile(tmpDecrypted, origPath, newVMEK); err != nil {
+					_ = crypto.ShredFile(tmpDecrypted)
+					return reencryptedCount, "", fmt.Errorf("failed re-encrypting doc %d during rotation: %w", df.id, err)
+				}
+				_ = crypto.ShredFile(tmpDecrypted)
 			}
 		}
 
 		if df.archName.Valid && df.archName.String != "" {
 			archPath := filepath.Join(mediaDir, "documents", "archive", fmt.Sprintf("%07d.pdf", df.id))
 			if _, err := os.Stat(archPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
+				isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+				if err != nil {
+					return reencryptedCount, "", fmt.Errorf("failed checking archive encryption state for doc %d: %w", df.id, err)
+				}
 				if isEnc {
 					tmpDecrypted := archPath + ".rekey_tmp"
-					if err := crypto.DecryptVaultFile(archPath, tmpDecrypted, oldVMEK); err == nil {
-						_ = crypto.EncryptVaultFile(tmpDecrypted, archPath, newVMEK)
+					if err := crypto.DecryptVaultFile(archPath, tmpDecrypted, oldVMEK); err != nil {
 						_ = crypto.ShredFile(tmpDecrypted)
+						return reencryptedCount, "", fmt.Errorf("failed decrypting archive doc %d during rotation: %w", df.id, err)
 					}
+					if err := crypto.EncryptVaultFile(tmpDecrypted, archPath, newVMEK); err != nil {
+						_ = crypto.ShredFile(tmpDecrypted)
+						return reencryptedCount, "", fmt.Errorf("failed re-encrypting archive doc %d during rotation: %w", df.id, err)
+					}
+					_ = crypto.ShredFile(tmpDecrypted)
 				}
 			}
 		}
 
-		_, _ = v.db.Exec("UPDATE documents SET vault_key_version = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newKeyVersion, df.id)
+		if _, err := v.db.Exec("UPDATE documents SET vault_key_version = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newKeyVersion, df.id); err != nil {
+			return reencryptedCount, "", fmt.Errorf("failed updating vault_key_version for doc %d: %w", df.id, err)
+		}
 		reencryptedCount++
 	}
 
-	// Save new wrapped key and increment key version
+	// Save new wrapped VMEK, rotated recovery key wrapper, and increment key version
 	_, err = v.db.Exec(`
 		UPDATE vault_config
-		SET wrapped_key_hex = ?, key_version = ?, updated_at = CURRENT_TIMESTAMP
+		SET wrapped_key_hex = ?, key_version = ?, recovery_salt_hex = ?, recovery_wrapped_key_hex = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = 1
-	`, newWrappedVMEK, newKeyVersion)
+	`, newWrappedVMEK, newKeyVersion, hex.EncodeToString(newRecSalt), newWrappedRecVMEK)
 	if err != nil {
-		return reencryptedCount, fmt.Errorf("failed persisting rotated key: %w", err)
+		return reencryptedCount, "", fmt.Errorf("failed persisting rotated key: %w", err)
 	}
 
 	v.mu.Lock()
@@ -688,7 +759,7 @@ func (v *VaultManager) RotateVaultKey(masterPassword string, mediaDir string) (i
 	v.keyVersion = newKeyVersion
 	v.mu.Unlock()
 
-	return reencryptedCount, nil
+	return reencryptedCount, formattedRecKey, nil
 }
 
 // ToggleDocument toggles a document's vault status and physically encrypts/decrypts the files on disk.
@@ -727,36 +798,61 @@ func (v *VaultManager) ToggleDocument(docID int, mediaDir ...string) (bool, erro
 		origPath := filepath.Join(dir, "documents", "originals", fmt.Sprintf("%07d%s", docID, ext))
 
 		if newVault == 1 {
-			// Enclosing into vault: Encrypt with AES-256-GCM
+			// Enclosing into vault: Encrypt with AES-256-GCM (fail loudly on error)
 			if _, err := os.Stat(origPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
-				if !isEnc {
-					_ = crypto.EncryptVaultFile(origPath, origPath, vmek)
+				isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+				if err != nil {
+					return false, fmt.Errorf("failed checking vault encryption for doc %d: %w", docID, err)
 				}
-			}
-			if archName.Valid && archName.String != "" {
-				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
-				if _, err := os.Stat(archPath); err == nil {
-					isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
-					if !isEnc {
-						_ = crypto.EncryptVaultFile(archPath, archPath, vmek)
+				if !isEnc {
+					if err := crypto.EncryptVaultFile(origPath, origPath, vmek); err != nil {
+						return false, fmt.Errorf("failed encrypting original file for doc %d: %w", docID, err)
 					}
 				}
 			}
+			if archName.Valid && archName.String != "" {
+				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
+				if _, err := os.Stat(archPath); err == nil {
+					isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+					if err != nil {
+						return false, fmt.Errorf("failed checking archive vault encryption for doc %d: %w", docID, err)
+					}
+					if !isEnc {
+						if err := crypto.EncryptVaultFile(archPath, archPath, vmek); err != nil {
+							return false, fmt.Errorf("failed encrypting archive file for doc %d: %w", docID, err)
+						}
+					}
+				}
+			}
+			// Shred pre-existing plaintext thumbnail to prevent disk leaks
+			thumbPath := filepath.Join(dir, "documents", "thumbnails", fmt.Sprintf("%07d.png", docID))
+			if _, err := os.Stat(thumbPath); err == nil {
+				_ = crypto.ShredFile(thumbPath)
+			}
 		} else {
-			// Removing from vault: Decrypt back to plaintext / standard storage
+			// Removing from vault: Decrypt back to plaintext / standard storage (fail loudly on error)
 			if _, err := os.Stat(origPath); err == nil {
-				isEnc, _ := crypto.IsVaultEncryptedFile(origPath)
+				isEnc, err := crypto.IsVaultEncryptedFile(origPath)
+				if err != nil {
+					return false, fmt.Errorf("failed checking vault encryption for doc %d: %w", docID, err)
+				}
 				if isEnc {
-					_ = crypto.DecryptVaultFile(origPath, origPath, vmek)
+					if err := crypto.DecryptVaultFile(origPath, origPath, vmek); err != nil {
+						return false, fmt.Errorf("failed decrypting original file for doc %d: %w", docID, err)
+					}
 				}
 			}
 			if archName.Valid && archName.String != "" {
 				archPath := filepath.Join(dir, "documents", "archive", fmt.Sprintf("%07d.pdf", docID))
 				if _, err := os.Stat(archPath); err == nil {
-					isEnc, _ := crypto.IsVaultEncryptedFile(archPath)
+					isEnc, err := crypto.IsVaultEncryptedFile(archPath)
+					if err != nil {
+						return false, fmt.Errorf("failed checking archive vault encryption for doc %d: %w", docID, err)
+					}
 					if isEnc {
-						_ = crypto.DecryptVaultFile(archPath, archPath, vmek)
+						if err := crypto.DecryptVaultFile(archPath, archPath, vmek); err != nil {
+							return false, fmt.Errorf("failed decrypting archive file for doc %d: %w", docID, err)
+						}
 					}
 				}
 			}

@@ -467,7 +467,13 @@ func TestDocumentOperationsEndpoints(t *testing.T) {
 		t.Fatalf("expected 501 Not Implemented from EmailDocuments when SMTP unconfigured, got %d: %s", wEmail.Code, wEmail.Body.String())
 	}
 
-	// 6. Merge
+	// 6. Merge (with real minimal valid PDF files on disk)
+	origDir := filepath.Join(cfg.MediaDir, "documents", "originals")
+	_ = os.MkdirAll(origDir, 0755)
+	validPDF := []byte("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n")
+	_ = os.WriteFile(filepath.Join(origDir, "0000001.pdf"), validPDF, 0644)
+	_ = os.WriteFile(filepath.Join(origDir, "0000002.pdf"), validPDF, 0644)
+
 	mergeReq := httptest.NewRequest("POST", "/api/documents/merge/", bytes.NewBufferString(`{"documents": [1, 2], "delete_originals": true}`))
 	mergeReq.Header.Set("Content-Type", "application/json")
 	wMerge := httptest.NewRecorder()

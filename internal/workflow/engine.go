@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -132,6 +133,9 @@ func (e *Engine) ExecuteWorkflows(doc *models.Document, triggerType int, source 
 			WHERE id = ?
 		`, doc.Title, doc.Correspondent, doc.DocumentType, doc.StoragePath, doc.Owner, doc.ID); err != nil {
 			log.Printf("[ERROR] [Workflow] Failed updating document %d: %v", doc.ID, err)
+		} else {
+			// Explicitly sync FTS5 title (migration 0009 trigger guard skips zstd-compressed rows)
+			_, _ = e.db.Exec("UPDATE documents_fts SET title = ? WHERE rowid = ?", doc.Title, doc.ID)
 		}
 	}
 
@@ -474,6 +478,19 @@ func (e *Engine) applyActions(doc *models.Document, actions []map[string]interfa
 					log.Printf("[WARN] [Workflow] Blocked metadata SSRF webhook URL %q", hookUrl)
 					continue
 				}
+				if ip := net.ParseIP(hostLower); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()) {
+					log.Printf("[WARN] [Workflow] Blocked unsafe SSRF webhook IP %q", hookUrl)
+					continue
+				}
+				// Never exfiltrate confidential vault document content via external webhooks
+				var isVault int
+				if doc.ID > 0 {
+					_ = e.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", doc.ID).Scan(&isVault)
+				}
+				if doc.IsVault || isVault == 1 {
+					log.Printf("[WARN] [Workflow] Blocked webhook exfiltration for vault-protected doc ID=%d", doc.ID)
+					continue
+				}
 				appliedChanges["webhook_called"] = hookUrl
 				go func(targetURL string, d *models.Document) {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -492,7 +509,27 @@ func (e *Engine) applyActions(doc *models.Document, actions []map[string]interfa
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("User-Agent", "paperless-go-workflow/1.0")
 
-					client := &http.Client{Timeout: 10 * time.Second}
+					dialer := &net.Dialer{Timeout: 5 * time.Second}
+					tr := &http.Transport{
+						DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+							host, port, splitErr := net.SplitHostPort(addr)
+							if splitErr != nil {
+								return nil, splitErr
+							}
+							ips, lookupErr := net.DefaultResolver.LookupIPAddr(dialCtx, host)
+							if lookupErr != nil {
+								return nil, lookupErr
+							}
+							for _, ipAddr := range ips {
+								ip := ipAddr.IP
+								if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+									return nil, fmt.Errorf("webhook SSRF blocked unsafe resolved IP %s", ip.String())
+								}
+							}
+							return dialer.DialContext(dialCtx, network, net.JoinHostPort(ips[0].IP.String(), port))
+						},
+					}
+					client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
 					resp, err := client.Do(req)
 					if err != nil {
 						log.Printf("[WARN] [Workflow] Webhook request to %s failed: %v", targetURL, err)

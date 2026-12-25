@@ -146,13 +146,22 @@ func (h *TagsHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 func (h *TagsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	user := GetUserFromContext(r.Context())
+	docCountSubquery := "(SELECT COUNT(*) FROM document_tags dt JOIN documents d ON dt.document_id = d.id WHERE dt.tag_id = t.id AND d.deleted_at IS NULL)"
+	var args []interface{}
+	if user != nil && !user.IsSuperuser {
+		docCountSubquery = "(SELECT COUNT(*) FROM document_tags dt JOIN documents d ON dt.document_id = d.id WHERE dt.tag_id = t.id AND d.deleted_at IS NULL AND (d.owner_id IS NULL OR d.owner_id = ?))"
+		args = append(args, user.ID)
+	}
+	args = append(args, id)
+
 	var t models.Tag
 	var owner sql.NullInt64
-	err := h.db.QueryRow(`
+	err := h.db.QueryRow(fmt.Sprintf(`
 		SELECT t.id, t.slug, t.name, t.color, t.text_color, t.match, t.matching_algorithm, t.is_insensitive, t.is_inbox_tag, t.owner_id,
-		       (SELECT COUNT(*) FROM document_tags dt WHERE dt.tag_id = t.id) as doc_count
+		       %s as doc_count
 		FROM tags t WHERE t.id = ?
-	`, id).Scan(&t.ID, &t.Slug, &t.Name, &t.Color, &t.TextColor, &t.Match, &t.MatchingAlgorithm, &t.IsInsensitive, &t.IsInboxTag, &owner, &t.DocumentCount)
+	`, docCountSubquery), args...).Scan(&t.ID, &t.Slug, &t.Name, &t.Color, &t.TextColor, &t.Match, &t.MatchingAlgorithm, &t.IsInsensitive, &t.IsInboxTag, &owner, &t.DocumentCount)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -162,7 +171,6 @@ func (h *TagsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		t.Owner = &o
 	}
 
-	user := GetUserFromContext(r.Context())
 	if user != nil && !user.IsSuperuser && t.Owner != nil && *t.Owner != user.ID {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)

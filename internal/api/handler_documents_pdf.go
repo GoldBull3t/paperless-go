@@ -3,18 +3,94 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"paperless-go/internal/compress"
 	"paperless-go/internal/consumer"
+	"paperless-go/internal/crypto"
 	"paperless-go/internal/models"
 )
 
-func (h *DocumentsHandler) hasLockedVaultDoc(docIDs []int) bool {
-	if h.vm == nil || h.vm.IsUnlocked() {
+// withDecryptedPDFFile transparently decrypts vault/at-rest encrypted PDFs to a 0600 temp file,
+// executes fn(workPath), re-encrypts atomically back to filePath on success, and shreds the temp file.
+func (h *DocumentsHandler) withDecryptedPDFFile(docID int, filePath string, fn func(workPath string) error) error {
+	isVaultEnc, _ := crypto.IsVaultEncryptedFile(filePath)
+	isAtRestEnc, _ := crypto.IsEncryptedFile(filePath)
+	if !isVaultEnc && !isAtRestEnc {
+		return fn(filePath)
+	}
+
+	tmpPlain, err := os.CreateTemp("", fmt.Sprintf("paperless-pdfwork-%d-*.pdf", docID))
+	if err != nil {
+		return fmt.Errorf("failed creating temp file: %w", err)
+	}
+	tmpPath := tmpPlain.Name()
+	_ = tmpPlain.Close()
+	defer func() { _ = crypto.ShredFile(tmpPath) }()
+
+	var vmek []byte
+	if isVaultEnc {
+		if h.vm == nil {
+			return fmt.Errorf("vault manager unavailable for encrypted document %d", docID)
+		}
+		vmek, err = h.vm.GetActiveVMEK()
+		if err != nil {
+			return err
+		}
+		defer func() {
+			for i := range vmek {
+				vmek[i] = 0
+			}
+		}()
+		if err := crypto.DecryptVaultFile(filePath, tmpPath, vmek); err != nil {
+			return fmt.Errorf("failed decrypting vault PDF %d: %w", docID, err)
+		}
+	} else {
+		stream, sErr := crypto.OpenDecryptedStream(filePath, h.cfg.EncryptionKey)
+		if sErr != nil {
+			return fmt.Errorf("failed decrypting at-rest PDF %d: %w", docID, sErr)
+		}
+		outF, oErr := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if oErr != nil {
+			_ = stream.Close()
+			return oErr
+		}
+		_, copyErr := io.Copy(outF, stream)
+		_ = stream.Close()
+		_ = outF.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+
+	if err := fn(tmpPath); err != nil {
+		return err
+	}
+
+	if isVaultEnc {
+		return crypto.EncryptVaultFile(tmpPath, filePath, vmek)
+	}
+	return crypto.EncryptFileStream(tmpPath, filePath, h.cfg.EncryptionKey)
+}
+
+// calculateLogicalChecksum computes SHA-256 of the plaintext bytes (even if stored encrypted on disk).
+func (h *DocumentsHandler) calculateLogicalChecksum(docID int, filePath string) (string, error) {
+	var sum string
+	err := h.withDecryptedPDFFile(docID, filePath, func(workPath string) error {
+		var cErr error
+		sum, cErr = consumer.CalculateChecksum(workPath)
+		return cErr
+	})
+	return sum, err
+}
+
+func (h *DocumentsHandler) hasLockedVaultDoc(docIDs []int, user *models.User) bool {
+	if !h.isVaultLockedFor(user) {
 		return false
 	}
 	for _, id := range docIDs {
@@ -36,7 +112,7 @@ func (h *DocumentsHandler) validatePDFDocsAccess(w http.ResponseWriter, r *http.
 		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
 		return nil, false
 	}
-	if h.hasLockedVaultDoc(allowedDocs) {
+	if h.hasLockedVaultDoc(allowedDocs, user) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusLocked)
 		_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))
@@ -69,14 +145,20 @@ func (h *DocumentsHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 		filePath, mimeType, err := h.getOriginalFilePath(id)
 		if err == nil {
 			if strings.Contains(mimeType, "pdf") || strings.HasSuffix(strings.ToLower(filePath), ".pdf") {
-				if err := pdfProc.RotatePDF(filePath, filePath, input.Degrees, nil); err == nil {
-					if newSum, err := consumer.CalculateChecksum(filePath); err == nil {
+				if rotErr := h.withDecryptedPDFFile(id, filePath, func(workPath string) error {
+					return pdfProc.RotatePDF(workPath, workPath, input.Degrees, nil)
+				}); rotErr == nil {
+					if newSum, err := h.calculateLogicalChecksum(id, filePath); err == nil {
 						_, _ = h.db.Exec("UPDATE documents SET checksum = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newSum, id)
 					}
 				}
 			}
-			thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
-			_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+			var isVault int
+			_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
+			if isVault == 0 {
+				thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
+				_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -106,44 +188,79 @@ func (h *DocumentsHandler) Merge(w http.ResponseWriter, r *http.Request) {
 	pdfProc := consumer.NewPDFProcessor()
 
 	targetPath, targetMime, errTarget := h.getOriginalFilePath(targetID)
-	var pdfFiles []string
-	if errTarget == nil && (strings.Contains(targetMime, "pdf") || strings.HasSuffix(strings.ToLower(targetPath), ".pdf")) {
-		pdfFiles = append(pdfFiles, targetPath)
+	if errTarget != nil || (!strings.Contains(targetMime, "pdf") && !strings.HasSuffix(strings.ToLower(targetPath), ".pdf")) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail": "Target document must be a valid PDF to merge."}`))
+		return
 	}
 
+	pdfFiles := []string{targetPath}
 	for i := 1; i < len(input.Documents); i++ {
 		sourceID := input.Documents[i]
-		var sourceContent string
-		_ = h.db.QueryRow("SELECT content FROM documents WHERE id = ?", sourceID).Scan(&sourceContent)
-		if sourceContent != "" {
-			_, _ = h.db.Exec("UPDATE documents SET content = content || '\n\n' || ?, modified = CURRENT_TIMESTAMP WHERE id = ?", sourceContent, targetID)
+		srcPath, srcMime, errSrc := h.getOriginalFilePath(sourceID)
+		if errSrc != nil || (!strings.Contains(srcMime, "pdf") && !strings.HasSuffix(strings.ToLower(srcPath), ".pdf")) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"detail": fmt.Sprintf("Document %d must be a valid PDF to merge (originals preserved).", sourceID)})
+			return
 		}
-		if len(pdfFiles) > 0 {
-			srcPath, srcMime, errSrc := h.getOriginalFilePath(sourceID)
-			if errSrc == nil && (strings.Contains(srcMime, "pdf") || strings.HasSuffix(strings.ToLower(srcPath), ".pdf")) {
-				pdfFiles = append(pdfFiles, srcPath)
-			}
-		}
-		if input.DeleteOriginals {
-			_, _ = h.db.Exec("UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", sourceID)
-			h.logHistory(sourceID, "delete", map[string]interface{}{"reason": "merged into document " + strconv.Itoa(targetID)}, uID)
-		}
+		pdfFiles = append(pdfFiles, srcPath)
 	}
 
-	if len(pdfFiles) == len(input.Documents) && len(pdfFiles) > 1 {
-		tmpMerged := targetPath + ".merge.pdf"
-		if err := pdfProc.MergePDFs(pdfFiles, tmpMerged); err == nil {
-			_ = os.Rename(tmpMerged, targetPath)
-			if pc, err := pdfProc.GetPageCount(targetPath); err == nil && pc > 0 {
-				_, _ = h.db.Exec("UPDATE documents SET page_count = ? WHERE id = ?", pc, targetID)
-			}
-			if newSum, err := consumer.CalculateChecksum(targetPath); err == nil {
-				_, _ = h.db.Exec("UPDATE documents SET checksum = ? WHERE id = ?", newSum, targetID)
-			}
-			thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", targetID))
-			_ = consumer.GenerateThumbnail(targetPath, thumbPath, targetMime)
-		} else {
+	if err := h.withDecryptedPDFFile(targetID, targetPath, func(workTarget string) error {
+		tmpMerged := workTarget + ".merge.pdf"
+		workFiles := make([]string, len(pdfFiles))
+		copy(workFiles, pdfFiles)
+		workFiles[0] = workTarget
+		if err := pdfProc.MergePDFs(workFiles, tmpMerged); err != nil {
 			_ = os.Remove(tmpMerged)
+			return err
+		}
+		if err := os.Rename(tmpMerged, workTarget); err != nil {
+			_ = os.Remove(tmpMerged)
+			return err
+		}
+		return nil
+	}); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "PDF merge failed (originals preserved): " + err.Error()})
+		return
+	}
+
+	// Safely decompress zstd content before concatenating
+	var parts []string
+	for _, docID := range input.Documents {
+		var rawContent string
+		_ = h.db.QueryRow("SELECT content FROM documents WHERE id = ?", docID).Scan(&rawContent)
+		if dec := strings.TrimSpace(compress.DecompressText(rawContent)); dec != "" {
+			parts = append(parts, dec)
+		}
+	}
+	combinedText := strings.Join(parts, "\n\n")
+	compressedCombined := compress.CompressText(combinedText)
+	_, _ = h.db.Exec("UPDATE documents SET content = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", compressedCombined, targetID)
+	_, _ = h.db.Exec("INSERT OR REPLACE INTO documents_fts (rowid, title, content) VALUES (?, (SELECT title FROM documents WHERE id = ?), ?)", targetID, targetID, combinedText)
+	if pc, err := pdfProc.GetPageCount(targetPath); err == nil && pc > 0 {
+		_, _ = h.db.Exec("UPDATE documents SET page_count = ? WHERE id = ?", pc, targetID)
+	}
+	if newSum, err := h.calculateLogicalChecksum(targetID, targetPath); err == nil {
+		_, _ = h.db.Exec("UPDATE documents SET checksum = ? WHERE id = ?", newSum, targetID)
+	}
+	var targetIsVault int
+	_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", targetID).Scan(&targetIsVault)
+	if targetIsVault == 0 {
+		thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", targetID))
+		_ = consumer.GenerateThumbnail(targetPath, thumbPath, targetMime)
+	}
+
+	// Only soft-delete source documents AFTER the merged PDF is safely committed
+	if input.DeleteOriginals {
+		for i := 1; i < len(input.Documents); i++ {
+			sourceID := input.Documents[i]
+			_, _ = h.db.Exec("UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", sourceID)
+			h.logHistory(sourceID, "delete", map[string]interface{}{"reason": "merged into document " + strconv.Itoa(targetID)}, uID)
 		}
 	}
 
@@ -208,36 +325,47 @@ func (h *DocumentsHandler) EditPDF(w http.ResponseWriter, r *http.Request) {
 		h.logHistory(id, "edit_pdf", map[string]interface{}{"operations": input.Operations}, uID)
 		filePath, mimeType, err := h.getOriginalFilePath(id)
 		if err == nil && (strings.Contains(mimeType, "pdf") || strings.HasSuffix(strings.ToLower(filePath), ".pdf")) {
-			var pagesToRemove []string
-			for _, op := range input.Operations {
-				if isDel, ok := op["delete"].(bool); ok && isDel {
-					if pageNum, ok := op["page"].(float64); ok {
-						pagesToRemove = append(pagesToRemove, strconv.Itoa(int(pageNum)))
-					} else if pageStr, ok := op["page"].(string); ok {
-						pagesToRemove = append(pagesToRemove, pageStr)
+			_ = h.withDecryptedPDFFile(id, filePath, func(workPath string) error {
+				var pagesToRemove []string
+				for _, op := range input.Operations {
+					if isDel, ok := op["delete"].(bool); ok && isDel {
+						if pageNum, ok := op["page"].(float64); ok {
+							pagesToRemove = append(pagesToRemove, strconv.Itoa(int(pageNum)))
+						} else if pageStr, ok := op["page"].(string); ok {
+							pagesToRemove = append(pagesToRemove, pageStr)
+						}
+					}
+					if rotVal, ok := op["rotate"].(float64); ok && int(rotVal) != 0 {
+						var targetPages []string
+						if pageNum, ok := op["page"].(float64); ok {
+							targetPages = []string{strconv.Itoa(int(pageNum))}
+						} else if pageStr, ok := op["page"].(string); ok {
+							targetPages = []string{pageStr}
+						}
+						if err := pdfProc.RotatePDF(workPath, workPath, int(rotVal), targetPages); err != nil {
+							return err
+						}
 					}
 				}
-				if rotVal, ok := op["rotate"].(float64); ok && int(rotVal) != 0 {
-					var targetPages []string
-					if pageNum, ok := op["page"].(float64); ok {
-						targetPages = []string{strconv.Itoa(int(pageNum))}
-					} else if pageStr, ok := op["page"].(string); ok {
-						targetPages = []string{pageStr}
+				if len(pagesToRemove) > 0 {
+					if err := pdfProc.RemovePages(workPath, workPath, pagesToRemove); err != nil {
+						return err
 					}
-					_ = pdfProc.RotatePDF(filePath, filePath, int(rotVal), targetPages)
 				}
-			}
-			if len(pagesToRemove) > 0 {
-				_ = pdfProc.RemovePages(filePath, filePath, pagesToRemove)
-			}
-			if pc, err := pdfProc.GetPageCount(filePath); err == nil && pc > 0 {
-				_, _ = h.db.Exec("UPDATE documents SET page_count = ? WHERE id = ?", pc, id)
-			}
-			if newSum, err := consumer.CalculateChecksum(filePath); err == nil {
+				if pc, err := pdfProc.GetPageCount(workPath); err == nil && pc > 0 {
+					_, _ = h.db.Exec("UPDATE documents SET page_count = ? WHERE id = ?", pc, id)
+				}
+				return nil
+			})
+			if newSum, err := h.calculateLogicalChecksum(id, filePath); err == nil {
 				_, _ = h.db.Exec("UPDATE documents SET checksum = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newSum, id)
 			}
-			thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
-			_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+			var isVault int
+			_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
+			if isVault == 0 {
+				thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
+				_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -264,15 +392,24 @@ func (h *DocumentsHandler) RemovePassword(w http.ResponseWriter, r *http.Request
 		h.logHistory(id, "remove_password", map[string]interface{}{"status": "unlocked"}, uID)
 		filePath, mimeType, err := h.getOriginalFilePath(id)
 		if err == nil && (strings.Contains(mimeType, "pdf") || strings.HasSuffix(strings.ToLower(filePath), ".pdf")) {
-			if err := pdfProc.DecryptPDF(filePath, filePath, input.Password); err == nil {
-				if pc, err := pdfProc.GetPageCount(filePath); err == nil && pc > 0 {
+			if decErr := h.withDecryptedPDFFile(id, filePath, func(workPath string) error {
+				if err := pdfProc.DecryptPDF(workPath, workPath, input.Password); err != nil {
+					return err
+				}
+				if pc, err := pdfProc.GetPageCount(workPath); err == nil && pc > 0 {
 					_, _ = h.db.Exec("UPDATE documents SET page_count = ? WHERE id = ?", pc, id)
 				}
-				if newSum, err := consumer.CalculateChecksum(filePath); err == nil {
+				return nil
+			}); decErr == nil {
+				if newSum, err := h.calculateLogicalChecksum(id, filePath); err == nil {
 					_, _ = h.db.Exec("UPDATE documents SET checksum = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newSum, id)
 				}
-				thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
-				_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+				var isVault int
+				_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
+				if isVault == 0 {
+					thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
+					_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
+				}
 			}
 		}
 	}

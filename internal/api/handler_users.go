@@ -197,10 +197,21 @@ func (h *UsersHandler) fetchUser(userID int) (*models.User, error) {
 }
 
 func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(`
-		SELECT id, username, email, first_name, last_name, is_superuser, is_staff, is_active, date_joined, is_mfa_enabled
-		FROM users ORDER BY username ASC
-	`)
+	caller := GetUserFromContext(r.Context())
+	var rows *sql.Rows
+	var err error
+	if caller != nil && !caller.IsSuperuser {
+		// Non-superusers may only see their own account (prevents user enumeration)
+		rows, err = h.db.Query(`
+			SELECT id, username, email, first_name, last_name, is_superuser, is_staff, is_active, date_joined, is_mfa_enabled
+			FROM users WHERE id = ?
+		`, caller.ID)
+	} else {
+		rows, err = h.db.Query(`
+			SELECT id, username, email, first_name, last_name, is_superuser, is_staff, is_active, date_joined, is_mfa_enabled
+			FROM users ORDER BY username ASC
+		`)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -243,6 +254,12 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 
 func (h *UsersHandler) Get(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	if caller := GetUserFromContext(r.Context()); caller != nil && !caller.IsSuperuser && caller.ID != id {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return
+	}
 	u, err := h.fetchUser(id)
 	if err != nil {
 		http.NotFound(w, r)
@@ -429,6 +446,9 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 // Groups endpoints (/api/groups/)
 func (h *UsersHandler) ListGroups(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	rows, err := h.db.Query("SELECT id, name FROM groups ORDER BY name ASC")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -465,6 +485,9 @@ func (h *UsersHandler) ListGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) GetGroup(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	var g models.Group
 	err := h.db.QueryRow("SELECT id, name FROM groups WHERE id = ?", id).Scan(&g.ID, &g.Name)

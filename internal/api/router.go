@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,15 +57,27 @@ func NewRouter(
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins: allowedOrigins,
 		AllowOriginFunc: func(r *http.Request, origin string) bool {
-			if len(allowedOrigins) == 0 {
-				// By default, allow same-origin and local network clients
-				if origin == "" || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "https://localhost") {
-					return true
-				}
+			if origin == "" {
+				return true
+			}
+			parsed, err := url.Parse(origin)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 				return false
 			}
+			if len(allowedOrigins) == 0 {
+				// By default, allow exact same-host and exact loopback hostnames only (prevents localhost.evil.com bypass)
+				if strings.EqualFold(parsed.Host, r.Host) {
+					return true
+				}
+				host := strings.ToLower(parsed.Hostname())
+				return host == "localhost" || host == "127.0.0.1" || host == "::1"
+			}
 			for _, o := range allowedOrigins {
-				if o == "*" || o == origin {
+				if o == "*" {
+					// Never reflect wildcard origin when AllowCredentials is true
+					return false
+				}
+				if strings.EqualFold(o, origin) {
 					return true
 				}
 			}
@@ -95,7 +108,8 @@ func NewRouter(
 
 	// Initialize handlers
 	authH := NewAuthHandler(db, authSvc, oidcClient)
-	uiSettingsH := NewUISettingsHandler(db)
+	authH.SetOIDCAutoCreate(cfg.OIDCAutoCreate)
+	uiSettingsH := NewUISettingsHandler(db, cfg)
 	configH := NewConfigHandler(db)
 	docsH := NewDocumentsHandler(db, cfg, consumer, q, wsHub)
 	tagsH := NewTagsHandler(db)
@@ -117,6 +131,7 @@ func NewRouter(
 	systemH := NewSystemHandler(db, cfg)
 	vaultMgr := vault.NewVaultManager(db, cfg.MediaDir)
 	docsH.SetVaultManager(vaultMgr)
+	searchH.SetVaultManager(vaultMgr)
 	vaultH := NewVaultHandler(vaultMgr, cfg.MediaDir)
 	if wsHub != nil {
 		wsHub.SetDB(db)
@@ -598,7 +613,8 @@ func NewRouter(
 			display: flex;
 			align-items: center;
 			justify-content: center;
-			height: 100vh;
+			min-height: 100dvh;
+			padding: 1rem;
 			margin: 0;
 			font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 		}

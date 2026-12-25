@@ -3,14 +3,34 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"paperless-go/internal/auth"
 	"paperless-go/internal/vault"
 )
+
+func vaultClientIP(r *http.Request) string {
+	if os.Getenv("PAPERLESS_TRUSTED_PROXIES") != "" {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			return strings.TrimSpace(parts[0])
+		}
+		if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
+			return strings.TrimSpace(realIP)
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
 
 type VaultHandler struct {
 	vm          *vault.VaultManager
@@ -46,7 +66,13 @@ func (h *VaultHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recoveryKey, err := h.vm.Setup(input.MasterPassword, input.AutoLockMinutes)
+	var recoveryKey string
+	var err error
+	if user != nil {
+		recoveryKey, err = h.vm.SetupForUser(input.MasterPassword, input.AutoLockMinutes, user.ID)
+	} else {
+		recoveryKey, err = h.vm.Setup(input.MasterPassword, input.AutoLockMinutes)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -62,8 +88,9 @@ func (h *VaultHandler) Setup(w http.ResponseWriter, r *http.Request) {
 
 // Unlock (/api/vault/unlock/) unlocks the vault for user session
 func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
+	ip := vaultClientIP(r)
 	if h.rateLimiter != nil {
-		if allowed, remaining := h.rateLimiter.Allow(r.RemoteAddr); !allowed {
+		if allowed, remaining := h.rateLimiter.Allow(ip); !allowed {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]string{
@@ -91,7 +118,7 @@ func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok || err != nil {
 		if h.rateLimiter != nil {
-			h.rateLimiter.RecordFailure(r.RemoteAddr)
+			h.rateLimiter.RecordFailure(ip)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -99,7 +126,7 @@ func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.rateLimiter != nil {
-		h.rateLimiter.Reset(r.RemoteAddr)
+		h.rateLimiter.Reset(ip)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -111,6 +138,12 @@ func (h *VaultHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 
 // Lock (/api/vault/lock/) locks the vault immediately and zeroes out memory keys
 func (h *VaultHandler) Lock(w http.ResponseWriter, r *http.Request) {
+	if user := GetUserFromContext(r.Context()); user != nil && !user.IsSuperuser && !h.vm.IsUnlockedForUser(user.ID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to lock this vault session."}`))
+		return
+	}
 	h.vm.Lock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"unlocked": false, "message": "Vault locked"}`))
@@ -145,6 +178,18 @@ func (h *VaultHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := vaultClientIP(r)
+	if h.rateLimiter != nil {
+		if allowed, remaining := h.rateLimiter.Allow("chpwd:" + ip); !allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": fmt.Sprintf("Too many attempts. Please wait %d seconds.", int(remaining.Seconds())),
+			})
+			return
+		}
+	}
+
 	var input struct {
 		OldMasterPassword string `json:"old_master_password"`
 		NewMasterPassword string `json:"new_master_password"`
@@ -155,10 +200,16 @@ func (h *VaultHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.vm.ChangeMasterPassword(input.OldMasterPassword, input.NewMasterPassword); err != nil {
+		if h.rateLimiter != nil {
+			h.rateLimiter.RecordFailure("chpwd:" + ip)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
 		return
+	}
+	if h.rateLimiter != nil {
+		h.rateLimiter.Reset("chpwd:" + ip)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -173,8 +224,9 @@ func (h *VaultHandler) Recover(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperuser(w, r) {
 		return
 	}
+	ip := vaultClientIP(r)
 	if h.rateLimiter != nil {
-		if allowed, remaining := h.rateLimiter.Allow("recover:" + r.RemoteAddr); !allowed {
+		if allowed, remaining := h.rateLimiter.Allow("recover:" + ip); !allowed {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]string{
@@ -193,17 +245,23 @@ func (h *VaultHandler) Recover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.vm.Recover(input.RecoveryKey, input.NewMasterPassword); err != nil {
+	var recErr error
+	if user := GetUserFromContext(r.Context()); user != nil {
+		recErr = h.vm.RecoverForUser(input.RecoveryKey, input.NewMasterPassword, user.ID)
+	} else {
+		recErr = h.vm.Recover(input.RecoveryKey, input.NewMasterPassword)
+	}
+	if recErr != nil {
 		if h.rateLimiter != nil {
-			h.rateLimiter.RecordFailure("recover:" + r.RemoteAddr)
+			h.rateLimiter.RecordFailure("recover:" + ip)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": recErr.Error()})
 		return
 	}
 	if h.rateLimiter != nil {
-		h.rateLimiter.Reset("recover:" + r.RemoteAddr)
+		h.rateLimiter.Reset("recover:" + ip)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -220,6 +278,17 @@ func (h *VaultHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"detail": "Only superusers can rotate the vault encryption key"}`, http.StatusForbidden)
 		return
 	}
+	ip := vaultClientIP(r)
+	if h.rateLimiter != nil {
+		if allowed, remaining := h.rateLimiter.Allow("rotate:" + ip); !allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": fmt.Sprintf("Too many attempts. Please wait %d seconds.", int(remaining.Seconds())),
+			})
+			return
+		}
+	}
 
 	var input struct {
 		MasterPassword string `json:"master_password"`
@@ -229,19 +298,29 @@ func (h *VaultHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, err := h.vm.RotateVaultKey(input.MasterPassword, h.mediaDir)
+	count, newRecoveryKey, err := h.vm.RotateVaultKeyWithRecovery(input.MasterPassword, h.mediaDir)
 	if err != nil {
+		if h.rateLimiter != nil {
+			h.rateLimiter.RecordFailure("rotate:" + ip)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": err.Error()})
 		return
+	}
+	if h.rateLimiter != nil {
+		h.rateLimiter.Reset("rotate:" + ip)
+	}
+	if user != nil {
+		h.vm.SetUnlockedUserID(user.ID)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"result":                "OK",
 		"reencrypted_documents": count,
-		"message":               "Vault master encryption key rotated and documents re-encrypted",
+		"recovery_key":          newRecoveryKey,
+		"message":               "Vault master encryption key rotated and documents re-encrypted. Save the new recovery key securely.",
 	})
 }
 
@@ -313,7 +392,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			--input-bg: #ffffff;
 			--danger-color: #dc3545;
 			--success-color: #198754;
-			--warning-color: #ffc107;
+			--warning-color: #92400e;
 		}
 		@media (prefers-color-scheme: dark) {
 			:root {
@@ -326,7 +405,11 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				--primary-hover: #279939;
 				--primary-focus-shadow: rgba(31, 122, 45, 0.35);
 				--input-bg: #1c1d21;
+				--warning-color: #facc15;
 			}
+		}
+		.text-warning-accessible {
+			color: var(--warning-color) !important;
 		}
 		body {
 			background-color: var(--bg-app);
@@ -547,14 +630,14 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			</form>
 
 			<form id="rotateKeyForm" class="mt-3 p-3 border border-warning rounded" style="display:none;">
-				<div class="fw-semibold text-warning mb-1">Rotate Encryption Key (VMEK)</div>
-				<p class="small text-muted mb-2">This will generate a new 256-bit VMEK and atomically re-encrypt all vault documents on disk.</p>
+				<div class="fw-semibold text-warning-accessible mb-1">Rotate Encryption Key (VMEK)</div>
+				<p class="small text-muted mb-2">Generates a new 256-bit VMEK, atomically re-encrypts all vault documents on disk, and issues a new Emergency Recovery Key.</p>
 				<div class="mb-3">
 					<label class="form-label small" for="rotateMasterPassInput">Confirm Master Password</label>
 					<input type="password" class="form-control form-control-sm" id="rotateMasterPassInput" required autocomplete="current-password">
 				</div>
 				<div class="d-flex gap-2">
-					<button type="submit" class="btn btn-sm btn-warning">Confirm &amp; Rotate Key</button>
+					<button type="submit" class="btn btn-sm btn-warning" id="rotateSubmitBtn">Confirm &amp; Rotate Key</button>
 					<button type="button" class="btn btn-sm btn-outline-secondary" id="btnCancelRotateKey">Cancel</button>
 				</div>
 			</form>
@@ -584,23 +667,31 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 		</div>
 
 		<!-- Recovery Key Created Modal (Alert) -->
-		<div class="card-vault border-warning" id="recoveryKeyModalCard" style="display:none;">
-			<div class="d-flex align-items-center gap-2 mb-2 text-warning">
-				<svg width="24" height="24" fill="currentColor" viewBox="0 0 16 16"><path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767L8.982 1.566zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5zm.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
+		<div class="card-vault border-warning" id="recoveryKeyModalCard" style="display:none;" tabindex="-1" role="region" aria-label="Emergency Recovery Key">
+			<div class="d-flex align-items-center gap-2 mb-2 text-warning-accessible">
+				<svg width="24" height="24" fill="currentColor" aria-hidden="true" viewBox="0 0 16 16"><path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767L8.982 1.566zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5zm.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
 				<h4 class="h5 mb-0 fw-bold">Emergency Recovery Key Created!</h4>
 			</div>
 			<p class="small text-muted mb-3">Copy and store this key in a secure location (e.g. password manager or safe). If you lose your master password, this key is the <strong>only way</strong> to restore access to your encrypted documents.</p>
 
 			<div class="recovery-box text-center fw-bold text-primary mb-3" id="displayRecoveryKey">XXXX-XXXX-XXXX</div>
 
-			<div class="d-flex gap-2">
-				<button type="button" class="btn btn-primary flex-grow-1" id="btnCopyRecKey">Copy Key to Clipboard</button>
-				<button type="button" class="btn btn-outline-secondary" id="btnDismissRecKey">I Have Stored It Safely</button>
+			<div class="form-check mb-3">
+				<input class="form-check-input" type="checkbox" id="recKeySavedCheck">
+				<label class="form-check-label small" for="recKeySavedCheck">
+					I have safely copied or downloaded this Emergency Recovery Key.
+				</label>
+			</div>
+
+			<div class="d-flex flex-wrap gap-2">
+				<button type="button" class="btn btn-primary flex-grow-1" id="btnCopyRecKey">Copy Key</button>
+				<button type="button" class="btn btn-outline-primary" id="btnDownloadRecKey">Download Kit (.txt)</button>
+				<button type="button" class="btn btn-outline-secondary" id="btnDismissRecKey" disabled>Continue</button>
 			</div>
 		</div>
 	</main>
 
-	<div class="toast-notice" id="toastNotice">Notification</div>
+	<div class="toast-notice" id="toastNotice" role="status" aria-live="polite">Notification</div>
 
 	<script>
 		let remainingSeconds = 0;
@@ -725,13 +816,43 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				const data = await res.json();
 				if (!res.ok) throw new Error(data.detail || data.error || 'Setup failed');
 
-				document.getElementById('displayRecoveryKey').textContent = data.recovery_key;
-				document.getElementById('recoveryKeyModalCard').style.display = 'block';
+				showRecoveryKeyModal(data.recovery_key);
 				document.getElementById('setupCard').style.display = 'none';
 				showToast('Vault configured successfully!');
 			} catch (err) {
 				showToast(err.message, true);
 			}
+		});
+
+		function showRecoveryKeyModal(key) {
+			document.getElementById('displayRecoveryKey').textContent = key;
+			const chk = document.getElementById('recKeySavedCheck');
+			const btn = document.getElementById('btnDismissRecKey');
+			chk.checked = false;
+			btn.disabled = true;
+			const card = document.getElementById('recoveryKeyModalCard');
+			card.style.display = 'block';
+			card.focus();
+		}
+
+		document.getElementById('recKeySavedCheck').addEventListener('change', (e) => {
+			document.getElementById('btnDismissRecKey').disabled = !e.target.checked;
+		});
+
+		document.getElementById('btnDownloadRecKey').addEventListener('click', () => {
+			const key = document.getElementById('displayRecoveryKey').textContent;
+			const content = 'paperless-go Cryptographic Vault Emergency Recovery Kit\n' +
+				'Generated: ' + new Date().toISOString() + '\n\n' +
+				'Emergency Recovery Key:\n' + key + '\n\n' +
+				'Store this file offline in a secure location.\n';
+			const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = 'paperless-vault-recovery-key.txt';
+			a.click();
+			URL.revokeObjectURL(url);
+			showToast('Recovery kit downloaded.');
 		});
 
 		// Copy Recovery Key
@@ -848,6 +969,9 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 		document.getElementById('rotateKeyForm').addEventListener('submit', async (e) => {
 			e.preventDefault();
 			const pass = document.getElementById('rotateMasterPassInput').value;
+			const btn = document.getElementById('rotateSubmitBtn');
+			btn.disabled = true;
+			btn.textContent = 'Rotating & Re-encrypting...';
 			try {
 				const res = await fetch('/api/vault/rotate_key/', {
 					method: 'POST',
@@ -858,10 +982,18 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 				if (!res.ok) throw new Error(data.detail || 'Rotation failed');
 				document.getElementById('rotateKeyForm').reset();
 				document.getElementById('rotateKeyForm').style.display = 'none';
+				document.getElementById('unlockedCard').style.display = 'none';
+				if (data.recovery_key) {
+					showRecoveryKeyModal(data.recovery_key);
+				} else {
+					refreshStatus();
+				}
 				showToast('Encryption key rotated! ' + data.reencrypted_documents + ' documents re-encrypted.');
-				refreshStatus();
 			} catch (err) {
 				showToast(err.message, true);
+			} finally {
+				btn.disabled = false;
+				btn.textContent = 'Confirm & Rotate Key';
 			}
 		});
 

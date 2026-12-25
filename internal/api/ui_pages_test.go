@@ -52,8 +52,11 @@ func TestUIPages_VaultAndScanAndAuth(t *testing.T) {
 		t.Fatalf("Expected 200 from /accounts/login/, got %d", rec.Code)
 	}
 	body = rec.Body.String()
-	if !strings.Contains(body, "/vault") || !strings.Contains(body, "/scan") {
-		t.Errorf("Expected footer navigation links in login page, got: %s", body[:min(300, len(body))])
+	if strings.Contains(body, `href="/vault"`) || strings.Contains(body, `href="/scan"`) {
+		t.Errorf("Expected unauthenticated login page not to expose internal tool links")
+	}
+	if !strings.Contains(body, "Protected Document Management") {
+		t.Errorf("Expected clean login footer text")
 	}
 }
 

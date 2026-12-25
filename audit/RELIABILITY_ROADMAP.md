@@ -1,0 +1,6 @@
+# Reliability Roadmap — `paperless-go`
+
+1. **Phase A — Eliminate Silent Data Loss (Immediate):** Fix `BUG-001` (`BulkEdit` `merge`), `BUG-003` (`Merge` zstd & failure gate), `BUG-004` (`RotateVaultKey` recovery re-wrap & error checks), `BUG-006`/`BUG-017` (complete media backups + restore verification), `BUG-007` (PDF ops on encrypted/vault docs), `BUG-008` (`ToggleDocument` error handling).
+2. **Phase B — Remove False-Success Stubs & UI Defects:** Fix `BUG-002` (`/scan` stray JS), `BUG-005` (`BulkEdit` no-op stubs), `BUG-012` (`ui_settings` real SMTP/AI flags), `BUG-014` (`BulkEdit` 403 on unauthorized docs), `BUG-016` (`TrashAction` vault guard).
+3. **Phase C — Concurrency, Queue & Search Reliability:** Move queue dispatch to DB-backed poller (`BUG-019`), add per-client WS writer goroutines (`PERF-004`), enable `-race` in Linux CI, fix `BUG-009` (UTF-8 rune truncation), `BUG-010` (`content__icontains`), `BUG-011` (FTS5 title trigger for `zstd:`), `BUG-013` (`Tags.Get` count).
+4. **Phase D — Scale & Observability:** Optimize `DocumentsHandler.List` pagination (`PERF-001`), stream vault decryption (`PERF-002`), add structured error logging & Prometheus alerts for failed backups/DLQ tasks.

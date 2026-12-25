@@ -107,9 +107,13 @@ func extractXMLText(f *zip.File, targetElements ...string) (string, error) {
 	}
 	defer rc.Close()
 
-	data, err := io.ReadAll(rc)
+	const maxXMLSize = 50 << 20 // 50MB decompressed limit (zip bomb protection)
+	data, err := io.ReadAll(io.LimitReader(rc, maxXMLSize+1))
 	if err != nil {
 		return "", err
+	}
+	if len(data) > maxXMLSize {
+		return "", fmt.Errorf("XML entry exceeds maximum allowed decompressed size (50MB)")
 	}
 
 	decoder := xml.NewDecoder(bytes.NewReader(data))

@@ -13,7 +13,25 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  test-and-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run race-enabled test suite
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
+
   build-and-push:
+    needs: test-and-vet
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -49,8 +67,8 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          provenance: false
-          sbom: false
+          provenance: true
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

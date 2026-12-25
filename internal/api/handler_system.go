@@ -1,12 +1,15 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,8 +138,29 @@ func (h *SystemHandler) SystemDiagnostics(w http.ResponseWriter, r *http.Request
 	_ = json.NewEncoder(w).Encode(diag)
 }
 
-// PrometheusMetrics (/metrics) exports standard Prometheus metrics
+// PrometheusMetrics (/metrics) exports standard Prometheus metrics (restricted to bearer token, superuser, or loopback)
 func (h *SystemHandler) PrometheusMetrics(w http.ResponseWriter, r *http.Request) {
+	if metricsToken := strings.TrimSpace(os.Getenv("PAPERLESS_METRICS_TOKEN")); metricsToken != "" {
+		authHdr := r.Header.Get("Authorization")
+		provided := strings.TrimPrefix(authHdr, "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(metricsToken)) != 1 {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+	} else {
+		user := GetUserFromContext(r.Context())
+		if user == nil || !user.IsSuperuser {
+			host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+			if err != nil {
+				host = strings.TrimSpace(r.RemoteAddr)
+			}
+			ip := net.ParseIP(host)
+			if ip == nil || !ip.IsLoopback() {
+				http.Error(w, "Forbidden: /metrics requires superuser auth, loopback access, or PAPERLESS_METRICS_TOKEN", http.StatusForbidden)
+				return
+			}
+		}
+	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 

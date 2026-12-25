@@ -417,7 +417,7 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 	<style>
 		:root { --bg-app: #f4f6f8; --card-bg: #fff; --text-color: #212529; --border: #dee2e6; }
 		@media (prefers-color-scheme: dark) { :root { --bg-app: #121315; --card-bg: #242529; --text-color: #e2e8f0; --border: #34373d; } }
-		body { background: var(--bg-app); color: var(--text-color); display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; font-family: system-ui, sans-serif; }
+		body { background: var(--bg-app); color: var(--text-color); display: flex; align-items: center; justify-content: center; min-height: 100dvh; margin: 0; padding: 1rem; font-family: system-ui, sans-serif; }
 		.card-box { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 2.5rem; text-align: center; max-width: 440px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
 	</style>
 </head>
@@ -487,7 +487,8 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 
 		safeName := strings.NewReplacer(`"`, "_", "\r", "", "\n", "").Replace(filepath.Base(downloadName))
 		w.Header().Set("Content-Type", targetMime)
-		if isDownload {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if isDownload || !isSafeInlineMime(targetMime) {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 		} else {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, safeName))
@@ -581,7 +582,7 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
-			max-width: 450px;
+			max-width: 100%%;
 		}
 		.badge-meta {
 			font-size: 0.75rem;

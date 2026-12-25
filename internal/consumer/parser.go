@@ -409,7 +409,8 @@ func decompressStream(data []byte) []byte {
 	}
 	defer r.Close()
 
-	out, err := io.ReadAll(r)
+	const maxDecompressedSize = 50 << 20 // 50MB limit (zlib bomb protection)
+	out, err := io.ReadAll(io.LimitReader(r, maxDecompressedSize))
 	if err != nil {
 		return data
 	}

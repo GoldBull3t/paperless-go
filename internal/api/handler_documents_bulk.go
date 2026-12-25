@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 	for _, id := range allowedDocs {
 		var isVault int
 		_ = h.db.QueryRow("SELECT is_vault FROM documents WHERE id = ?", id).Scan(&isVault)
-		if isVault == 1 && h.vm != nil && !h.vm.IsUnlocked() {
+		if isVault == 1 && h.isVaultLockedFor(user) {
 			continue
 		}
 
@@ -65,7 +66,7 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 			origName = filepath.Base(filePath)
 		}
 
-		entryName := fmt.Sprintf("%07d_%s", id, origName)
+		entryName := fmt.Sprintf("%07d_%s", id, consumer.SanitizeAttachmentFilename(origName))
 		if input.FollowFormatting {
 			var title string
 			var created time.Time
@@ -91,7 +92,11 @@ func (h *DocumentsHandler) BulkDownload(w http.ResponseWriter, r *http.Request) 
 			}
 			formatted := consumer.FormatStoragePath(spPath.String, title, corrName.String, docTypeName.String, created, created, asnPtr)
 			if formatted != "" {
-				entryName = formatted + ext
+				cleanRel := filepath.ToSlash(filepath.Clean("/" + formatted + ext))
+				cleanRel = strings.TrimPrefix(cleanRel, "/")
+				if cleanRel != "" && !strings.Contains(cleanRel, "..") {
+					entryName = cleanRel
+				}
 			}
 		}
 		fw, err := zw.Create(entryName)
@@ -245,7 +250,24 @@ func (h *DocumentsHandler) BulkEdit(w http.ResponseWriter, r *http.Request) {
 
 	user := GetUserFromContext(r.Context())
 	allowedDocs := h.filterAllowedDocuments(payload.Documents, user)
+	if len(payload.Documents) > 0 && len(allowedDocs) != len(payload.Documents) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action on one or more documents."}`))
+		return
+	}
 	payload.Documents = allowedDocs
+
+	// Reject unimplemented bulk PDF edit stubs explicitly instead of falsely returning OK
+	switch payload.Method {
+	case "delete_pages", "edit_pdf", "remove_password":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"detail": fmt.Sprintf("Bulk method %q is not implemented; use the dedicated /api/documents/%s/ endpoint.", payload.Method, payload.Method),
+		})
+		return
+	}
 
 	txErr := h.db.WithTx(r.Context(), func(tx *sql.Tx) error {
 		switch payload.Method {
@@ -367,6 +389,12 @@ func (h *DocumentsHandler) BulkEdit(w http.ResponseWriter, r *http.Request) {
 					ownerID = &idInt
 				}
 			}
+			// Only superusers may reassign ownership to arbitrary users or remove ownership
+			if user != nil && !user.IsSuperuser {
+				if ownerID == nil || *ownerID != user.ID {
+					return fmt.Errorf("forbidden: only superusers can reassign document ownership")
+				}
+			}
 			for _, id := range payload.Documents {
 				if ownerID == nil {
 					if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET owner_id = NULL, modified = CURRENT_TIMESTAMP WHERE id = ?", id); err != nil {
@@ -380,45 +408,94 @@ func (h *DocumentsHandler) BulkEdit(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "rotate":
-			var degrees int
-			if degVal, ok := payload.Parameters["degrees"].(float64); ok {
+			degrees := 90
+			if degVal, ok := payload.Parameters["degrees"].(float64); ok && int(degVal) != 0 {
 				degrees = int(degVal)
 			}
+			pdfProc := consumer.NewPDFProcessor()
 			for _, id := range payload.Documents {
 				filePath, mimeType, err := h.getOriginalFilePath(id)
-				if err == nil && strings.Contains(mimeType, "pdf") {
+				if err != nil {
+					return fmt.Errorf("failed locating document %d for rotation: %w", id, err)
+				}
+				if strings.Contains(mimeType, "pdf") || strings.HasSuffix(strings.ToLower(filePath), ".pdf") {
+					if err := pdfProc.RotatePDF(filePath, filePath, degrees, nil); err != nil {
+						return fmt.Errorf("failed rotating PDF document %d: %w", id, err)
+					}
+					if newSum, err := consumer.CalculateChecksum(filePath); err == nil {
+						_, _ = tx.ExecContext(r.Context(), "UPDATE documents SET checksum = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", newSum, id)
+					}
 					thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", id))
 					_ = consumer.GenerateThumbnail(filePath, thumbPath, mimeType)
-					if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", id); err != nil {
-						return fmt.Errorf("failed updating modified timestamp on rotated document %d: %w", id, err)
-					}
 				}
 			}
-			_ = degrees
 
 		case "merge":
 			deleteOriginals := false
 			if delVal, ok := payload.Parameters["delete_originals"].(bool); ok {
 				deleteOriginals = delVal
 			}
-			if len(payload.Documents) > 1 {
-				primaryID := payload.Documents[0]
-				if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", primaryID); err != nil {
-					return fmt.Errorf("failed updating primary document %d: %w", primaryID, err)
+			if len(payload.Documents) < 2 {
+				return fmt.Errorf("at least 2 documents required to merge")
+			}
+			primaryID := payload.Documents[0]
+			pdfProc := consumer.NewPDFProcessor()
+			var pdfFiles []string
+			var primaryPath, primaryMime string
+			for idx, docID := range payload.Documents {
+				p, m, pErr := h.getOriginalFilePath(docID)
+				if pErr != nil {
+					return fmt.Errorf("failed locating file for document %d: %w", docID, pErr)
 				}
-				if deleteOriginals {
-					for _, secondaryID := range payload.Documents[1:] {
-						if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", secondaryID); err != nil {
-							return fmt.Errorf("failed marking secondary document %d as deleted: %w", secondaryID, err)
-						}
-					}
+				if !strings.Contains(m, "pdf") && !strings.HasSuffix(strings.ToLower(p), ".pdf") {
+					return fmt.Errorf("cannot merge non-PDF document %d without losing data", docID)
 				}
+				if idx == 0 {
+					primaryPath, primaryMime = p, m
+				}
+				pdfFiles = append(pdfFiles, p)
 			}
 
-		case "delete_pages", "edit_pdf", "remove_password":
-			for _, id := range payload.Documents {
-				if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET modified = CURRENT_TIMESTAMP WHERE id = ?", id); err != nil {
-					return fmt.Errorf("failed updating modified timestamp for document %d: %w", id, err)
+			tmpMerged := primaryPath + ".bulk_merge.pdf"
+			if err := pdfProc.MergePDFs(pdfFiles, tmpMerged); err != nil {
+				_ = os.Remove(tmpMerged)
+				return fmt.Errorf("PDF merge failed (originals preserved): %w", err)
+			}
+			if err := os.Rename(tmpMerged, primaryPath); err != nil {
+				_ = os.Remove(tmpMerged)
+				return fmt.Errorf("failed replacing merged PDF (originals preserved): %w", err)
+			}
+
+			// Safely decompress and combine text content
+			var combinedParts []string
+			for _, docID := range payload.Documents {
+				var raw string
+				_ = tx.QueryRowContext(r.Context(), "SELECT content FROM documents WHERE id = ?", docID).Scan(&raw)
+				if dec := strings.TrimSpace(compress.DecompressText(raw)); dec != "" {
+					combinedParts = append(combinedParts, dec)
+				}
+			}
+			combinedText := strings.Join(combinedParts, "\n\n")
+			compressedCombined := compress.CompressText(combinedText)
+			if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET content = ?, modified = CURRENT_TIMESTAMP WHERE id = ?", compressedCombined, primaryID); err != nil {
+				return fmt.Errorf("failed updating merged content for document %d: %w", primaryID, err)
+			}
+			_, _ = tx.ExecContext(r.Context(), "INSERT OR REPLACE INTO documents_fts (rowid, title, content) VALUES (?, (SELECT title FROM documents WHERE id = ?), ?)", primaryID, primaryID, combinedText)
+			if pc, err := pdfProc.GetPageCount(primaryPath); err == nil && pc > 0 {
+				_, _ = tx.ExecContext(r.Context(), "UPDATE documents SET page_count = ? WHERE id = ?", pc, primaryID)
+			}
+			if newSum, err := consumer.CalculateChecksum(primaryPath); err == nil {
+				_, _ = tx.ExecContext(r.Context(), "UPDATE documents SET checksum = ? WHERE id = ?", newSum, primaryID)
+			}
+			thumbPath := filepath.Join(h.cfg.MediaDir, "documents", "thumbnails", fmt.Sprintf("%07d.png", primaryID))
+			_ = consumer.GenerateThumbnail(primaryPath, thumbPath, primaryMime)
+
+			// Only soft-delete originals after the merged PDF is safely in place
+			if deleteOriginals {
+				for _, secondaryID := range payload.Documents[1:] {
+					if _, err := tx.ExecContext(r.Context(), "UPDATE documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", secondaryID); err != nil {
+						return fmt.Errorf("failed marking secondary document %d as deleted: %w", secondaryID, err)
+					}
 				}
 			}
 
@@ -446,7 +523,11 @@ func (h *DocumentsHandler) BulkEdit(w http.ResponseWriter, r *http.Request) {
 
 	if txErr != nil {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
+		status := http.StatusInternalServerError
+		if strings.HasPrefix(txErr.Error(), "forbidden:") {
+			status = http.StatusForbidden
+		}
+		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": txErr.Error()})
 		return
 	}

@@ -98,8 +98,8 @@ func Load() *Config {
 		}
 	}
 
-	// Ensure directories exist
-	_ = os.MkdirAll(dataDir, 0755)
+	// Ensure directories exist (dataDir restricted to owner only — contains SQLite DB, backups, and .secret_key)
+	_ = os.MkdirAll(dataDir, 0700)
 	_ = os.MkdirAll(mediaDir, 0755)
 	_ = os.MkdirAll(filepath.Join(mediaDir, "documents", "originals"), 0755)
 	_ = os.MkdirAll(filepath.Join(mediaDir, "documents", "archive"), 0755)

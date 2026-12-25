@@ -956,9 +956,11 @@ func TestShareLinksFullLifecycle(t *testing.T) {
 	}
 
 	// 1. Create a share link via POST /api/share_links/
+	var token string
+	_ = db.QueryRow("SELECT auth_token FROM users WHERE username = 'admin'").Scan(&token)
 	bodyJSON := `{"document": 501, "file_version": "original", "expiration": "2035-01-01T00:00:00Z"}`
 	req := httptest.NewRequest("POST", "/api/share_links/", bytes.NewBufferString(bodyJSON))
-	req.Header.Set("Authorization", "Token test-token-123")
+	req.Header.Set("Authorization", "Token "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := router.Do(req)
 
@@ -982,7 +984,7 @@ func TestShareLinksFullLifecycle(t *testing.T) {
 
 	// 2. List share links via GET /api/share_links/
 	req = httptest.NewRequest("GET", "/api/share_links/", nil)
-	req.Header.Set("Authorization", "Token test-token-123")
+	req.Header.Set("Authorization", "Token "+token)
 	rec = router.Do(req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("Expected 200 on share links list, got %d", rec.Code)
@@ -995,7 +997,7 @@ func TestShareLinksFullLifecycle(t *testing.T) {
 
 	// 3. Document-specific share links GET /api/documents/501/share_links/
 	req = httptest.NewRequest("GET", "/api/documents/501/share_links/", nil)
-	req.Header.Set("Authorization", "Token test-token-123")
+	req.Header.Set("Authorization", "Token "+token)
 	rec = router.Do(req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("Expected 200 on doc share links, got %d", rec.Code)
@@ -1035,7 +1037,7 @@ func TestShareLinksFullLifecycle(t *testing.T) {
 	// 6. Test expired share link
 	expiredJSON := `{"document": 501, "file_version": "original", "expiration": "2020-01-01T00:00:00Z"}`
 	expReq := httptest.NewRequest("POST", "/api/share_links/", bytes.NewBufferString(expiredJSON))
-	expReq.Header.Set("Authorization", "Token test-token-123")
+	expReq.Header.Set("Authorization", "Token "+token)
 	expReq.Header.Set("Content-Type", "application/json")
 	expRec := router.Do(expReq)
 	var expSL models.ShareLink
@@ -1050,7 +1052,7 @@ func TestShareLinksFullLifecycle(t *testing.T) {
 
 	// 7. Delete share link
 	delReq := httptest.NewRequest("DELETE", fmt.Sprintf("/api/share_links/%d/", sl.ID), nil)
-	delReq.Header.Set("Authorization", "Token test-token-123")
+	delReq.Header.Set("Authorization", "Token "+token)
 	delRec := router.Do(delReq)
 	if delRec.Code != http.StatusNoContent {
 		t.Errorf("Expected 204 No Content on delete, got %d", delRec.Code)
@@ -1093,8 +1095,10 @@ func TestDeduplicationAndSHA256(t *testing.T) {
 	}
 
 	// 1. GET /api/documents/check_duplicate/?checksum={hash}
+	var token string
+	_ = db.QueryRow("SELECT auth_token FROM users WHERE username = 'admin'").Scan(&token)
 	checkReq := httptest.NewRequest("GET", "/api/documents/check_duplicate/?checksum="+checksum, nil)
-	checkReq.Header.Set("Authorization", "Token test-token-123")
+	checkReq.Header.Set("Authorization", "Token "+token)
 	checkRec := router.Do(checkReq)
 	if checkRec.Code != http.StatusOK {
 		t.Fatalf("Expected 200 on check_duplicate, got %d: %s", checkRec.Code, checkRec.Body.String())
@@ -1110,7 +1114,7 @@ func TestDeduplicationAndSHA256(t *testing.T) {
 
 	// 2. Check non-existent checksum
 	nonCheckReq := httptest.NewRequest("GET", "/api/documents/check_duplicate/?checksum=nonexistent123", nil)
-	nonCheckReq.Header.Set("Authorization", "Token test-token-123")
+	nonCheckReq.Header.Set("Authorization", "Token "+token)
 	nonCheckRec := router.Do(nonCheckReq)
 	var nonResult map[string]interface{}
 	_ = json.Unmarshal(nonCheckRec.Body.Bytes(), &nonResult)
@@ -1120,7 +1124,7 @@ func TestDeduplicationAndSHA256(t *testing.T) {
 
 	// 3. Document query by checksum: GET /api/documents/?checksum={hash}
 	filterReq := httptest.NewRequest("GET", "/api/documents/?checksum="+checksum, nil)
-	filterReq.Header.Set("Authorization", "Token test-token-123")
+	filterReq.Header.Set("Authorization", "Token "+token)
 	filterRec := router.Do(filterReq)
 	if filterRec.Code != http.StatusOK {
 		t.Fatalf("Expected 200 on documents filter by checksum, got %d", filterRec.Code)

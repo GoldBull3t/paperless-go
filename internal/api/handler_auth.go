@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -26,24 +27,30 @@ type mfaChallenge struct {
 }
 
 type AuthHandler struct {
-	db            *database.DB
-	authSvc       *auth.Service
-	rateLimiter   *auth.RateLimiter
-	oidcClient    *oidc.Client
-	mu            sync.Mutex
-	mfaChallenges map[string]mfaChallenge
-	pendingTOTP   map[int]string
+	db             *database.DB
+	authSvc        *auth.Service
+	rateLimiter    *auth.RateLimiter
+	oidcClient     *oidc.Client
+	oidcAutoCreate bool
+	mu             sync.Mutex
+	mfaChallenges  map[string]mfaChallenge
+	pendingTOTP    map[int]string
 }
 
 func NewAuthHandler(db *database.DB, authSvc *auth.Service, oidcClient *oidc.Client) *AuthHandler {
 	return &AuthHandler{
-		db:            db,
-		authSvc:       authSvc,
-		rateLimiter:   auth.NewRateLimiter(5, 5*time.Minute, 5*time.Minute),
-		oidcClient:    oidcClient,
-		mfaChallenges: make(map[string]mfaChallenge),
-		pendingTOTP:   make(map[int]string),
+		db:             db,
+		authSvc:        authSvc,
+		rateLimiter:    auth.NewRateLimiter(5, 5*time.Minute, 5*time.Minute),
+		oidcClient:     oidcClient,
+		oidcAutoCreate: true,
+		mfaChallenges:  make(map[string]mfaChallenge),
+		pendingTOTP:    make(map[int]string),
 	}
+}
+
+func (h *AuthHandler) SetOIDCAutoCreate(allow bool) {
+	h.oidcAutoCreate = allow
 }
 
 type TokenRequest struct {
@@ -189,6 +196,24 @@ func cleanNextURL(next string) string {
 	return next
 }
 
+func (h *AuthHandler) storeMFAChallengeLocked(token string, ch mfaChallenge) {
+	now := time.Now()
+	for k, v := range h.mfaChallenges {
+		if now.After(v.ExpiresAt) {
+			delete(h.mfaChallenges, k)
+		}
+	}
+	if len(h.mfaChallenges) >= 10000 {
+		for k := range h.mfaChallenges {
+			delete(h.mfaChallenges, k)
+			if len(h.mfaChallenges) < 8000 {
+				break
+			}
+		}
+	}
+	h.mfaChallenges[token] = ch
+}
+
 func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 	next := cleanNextURL(r.URL.Query().Get("next"))
 	if next == "/" && r.FormValue("next") != "" {
@@ -267,12 +292,12 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 				// Password verified, issue short-lived server-side MFA challenge token (never embed password in HTML)
 				challengeToken := auth.GenerateToken(32)
 				h.mu.Lock()
-				h.mfaChallenges[challengeToken] = mfaChallenge{
+				h.storeMFAChallengeLocked(challengeToken, mfaChallenge{
 					UserID:    id,
 					Username:  username,
 					Remember:  remember,
 					ExpiresAt: time.Now().Add(5 * time.Minute),
-				}
+				})
 				h.mu.Unlock()
 				h.renderLoginForm(w, "", next, true, username, challengeToken, remember)
 				return
@@ -292,12 +317,12 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 				if mfaToken == "" {
 					mfaToken = auth.GenerateToken(32)
 					h.mu.Lock()
-					h.mfaChallenges[mfaToken] = mfaChallenge{
+					h.storeMFAChallengeLocked(mfaToken, mfaChallenge{
 						UserID:    id,
 						Username:  username,
 						Remember:  remember,
 						ExpiresAt: time.Now().Add(5 * time.Minute),
-					}
+					})
 					h.mu.Unlock()
 				}
 				h.renderLoginForm(w, "Invalid two-factor authentication code. Please try again.", next, true, username, mfaToken, remember)
@@ -525,6 +550,9 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 			from { opacity: 0; transform: translateY(-8px); }
 			to { opacity: 1; transform: translateY(0); }
 		}
+		@media (prefers-reduced-motion: reduce) {
+			.card-login { animation: none; }
+		}
 		.logo-wrap {
 			display: flex;
 			align-items: center;
@@ -584,6 +612,11 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 		.toggle-pwd:hover {
 			color: var(--text-main);
 		}
+		.toggle-pwd:focus-visible {
+			outline: 2px solid var(--primary-color);
+			outline-offset: 2px;
+			border-radius: 4px;
+		}
 		.caps-warning {
 			display: none;
 			font-size: 0.82rem;
@@ -616,13 +649,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 		%s
 
 		<footer class="mt-4 pt-3 text-center border-top" style="border-color: var(--border-color) !important;">
-			<div class="d-flex justify-content-center gap-3 small text-muted">
-				<a href="/scan" class="text-decoration-none text-muted">eSCL Scanner</a>
-				<span>&bull;</span>
-				<a href="/vault" class="text-decoration-none text-muted">Security Vault</a>
-				<span>&bull;</span>
-				<a href="/api/schema/swagger-ui/" class="text-decoration-none text-muted">API Docs</a>
-			</div>
+			<small class="text-muted">Protected Document Management</small>
 		</footer>
 	</main>
 
@@ -745,9 +772,17 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE users SET last_name = ? WHERE id = ?", *payload.LastName, user.ID)
 	}
 	if payload.Password != nil && *payload.Password != "" {
+		if len(*payload.Password) < 8 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail": "Password must be at least 8 characters long."}`))
+			return
+		}
 		hash, err := h.authSvc.HashPassword(*payload.Password)
 		if err == nil {
 			_, _ = h.db.Exec("UPDATE users SET password_hash = ? WHERE id = ?", hash, user.ID)
+			// Revoke other active sessions after password change
+			_ = h.authSvc.RevokeOtherSessions(user.ID, extractTokenFromRequest(r))
 		}
 	}
 
@@ -809,13 +844,19 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	expectedSecret, hasPending := h.pendingTOTP[userID]
 	h.mu.Unlock()
-	if hasPending {
-		if payload.Secret != "" && payload.Secret != expectedSecret {
-			http.Error(w, `{"detail": "TOTP secret mismatch. Please reload TOTP setup."}`, http.StatusBadRequest)
-			return
-		}
-		payload.Secret = expectedSecret
+	if !hasPending {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail": "No pending TOTP setup found. Please request GET /api/profile/totp/ first."}`))
+		return
 	}
+	if payload.Secret != "" && payload.Secret != expectedSecret {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail": "TOTP secret mismatch. Please reload TOTP setup."}`))
+		return
+	}
+	payload.Secret = expectedSecret
 
 	if !auth.VerifyCode(payload.Secret, payload.Code) {
 		w.Header().Set("Content-Type", "application/json")
@@ -877,7 +918,6 @@ func (h *AuthHandler) GenerateAuthToken(w http.ResponseWriter, r *http.Request) 
 	}
 	token := auth.GenerateToken(40)
 	_, _ = h.db.Exec("UPDATE users SET auth_token = ? WHERE id = ?", token, user.ID)
-	_ = h.authSvc.CreateSession(user.ID, token, r)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"auth_token": token})
@@ -1047,7 +1087,7 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	incomingState := r.URL.Query().Get("state")
-	if incomingState != expectedState {
+	if subtle.ConstantTimeCompare([]byte(incomingState), []byte(expectedState)) != 1 {
 		http.Error(w, "Invalid OIDC state parameter (CSRF protection)", http.StatusBadRequest)
 		return
 	}
@@ -1084,18 +1124,33 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 	var userID int
 	var authToken string
 	var isActive bool
+	// Strictly match existing accounts by immutable OIDC subject identifier (never link by unverified email/username).
 	err = h.db.QueryRow(`
 		SELECT id, auth_token, is_active FROM users
-		WHERE oidc_sub = ? OR (email != '' AND email = ?) OR username = ?
-	`, userInfo.Sub, userInfo.Email, userInfo.PreferredUsername).Scan(&userID, &authToken, &isActive)
+		WHERE oidc_sub = ?
+	`, userInfo.Sub).Scan(&userID, &authToken, &isActive)
 
 	if err != nil {
+		if !h.oidcAutoCreate {
+			http.Error(w, "User auto-provisioning via OIDC is disabled.", http.StatusForbidden)
+			return
+		}
 		username := userInfo.PreferredUsername
 		if username == "" && userInfo.Email != "" {
 			username = strings.Split(userInfo.Email, "@")[0]
 		}
 		if username == "" {
 			username = "oidc_" + userInfo.Sub
+		}
+
+		// Prevent username collision with existing local accounts
+		var existingID int
+		if qErr := h.db.QueryRow("SELECT id FROM users WHERE username = ?", username).Scan(&existingID); qErr == nil {
+			subSuffix := userInfo.Sub
+			if len(subSuffix) > 8 {
+				subSuffix = subSuffix[:8]
+			}
+			username = fmt.Sprintf("%s_oidc_%s", username, subSuffix)
 		}
 
 		newToken := auth.GenerateToken(40)
@@ -1114,7 +1169,6 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Your user account is disabled", http.StatusForbidden)
 		return
 	} else {
-		_, _ = h.db.Exec("UPDATE users SET oidc_sub = ? WHERE id = ?", userInfo.Sub, userID)
 		if authToken == "" {
 			authToken = auth.GenerateToken(40)
 			_, _ = h.db.Exec("UPDATE users SET auth_token = ? WHERE id = ?", authToken, userID)

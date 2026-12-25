@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,6 +86,13 @@ func CleanBaseURL(rawURL string) (string, error) {
 	hostLower := strings.ToLower(u.Hostname())
 	if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
 		return "", fmt.Errorf("blocked metadata host %q", hostLower)
+	}
+	// Resolve hostnames and block loopback/link-local/unspecified/multicast IPs against SSRF (LAN private IPs allowed for network scanners)
+	allowLoopback := os.Getenv("PAPERLESS_ESCL_ALLOW_LOOPBACK") == "true"
+	if ip := net.ParseIP(hostLower); ip != nil {
+		if (!allowLoopback && ip.IsLoopback()) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", fmt.Errorf("blocked unsafe scanner IP %q", hostLower)
+		}
 	}
 
 	base := fmt.Sprintf("%s://%s", u.Scheme, u.Host)

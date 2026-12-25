@@ -9,6 +9,7 @@ import (
 )
 
 func TestESCLClientWorkflow(t *testing.T) {
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "true")
 	// Create mock eSCL scanner server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -100,6 +101,7 @@ func TestESCLClientWorkflow(t *testing.T) {
 }
 
 func TestESCLClient_FullCapabilitiesAndStatus(t *testing.T) {
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "true")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/eSCL/ScannerCapabilities":
@@ -175,6 +177,7 @@ func TestESCLClient_FullCapabilitiesAndStatus(t *testing.T) {
 }
 
 func TestESCLClient_MultiPageADFScan(t *testing.T) {
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "true")
 	var pageCount int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

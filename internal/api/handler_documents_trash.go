@@ -89,6 +89,12 @@ func (h *DocumentsHandler) TrashAction(w http.ResponseWriter, r *http.Request) {
 	allowedDocs := h.filterAllowedDocuments(input.Documents, user)
 
 	if input.Action == "restore" {
+		if h.hasLockedVaultDoc(allowedDocs, user) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusLocked)
+			_, _ = w.Write([]byte(`{"detail": "One or more documents are in the locked vault."}`))
+			return
+		}
 		for _, id := range allowedDocs {
 			_, _ = h.db.Exec("UPDATE documents SET deleted_at = NULL WHERE id = ?", id)
 		}
@@ -120,6 +126,12 @@ func (h *DocumentsHandler) TrashAction(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+		}
+		if h.hasLockedVaultDoc(ids, user) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusLocked)
+			_, _ = w.Write([]byte(`{"detail": "One or more documents in trash are in the locked vault."}`))
+			return
 		}
 
 		type fileToDelete struct {

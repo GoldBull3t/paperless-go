@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"paperless-go/internal/config"
 	"paperless-go/internal/database"
 )
 
@@ -130,11 +131,16 @@ type UISettingsResponse struct {
 }
 
 type UISettingsHandler struct {
-	db *database.DB
+	db  *database.DB
+	cfg *config.Config
 }
 
-func NewUISettingsHandler(db *database.DB) *UISettingsHandler {
-	return &UISettingsHandler{db: db}
+func NewUISettingsHandler(db *database.DB, cfg ...*config.Config) *UISettingsHandler {
+	h := &UISettingsHandler{db: db}
+	if len(cfg) > 0 {
+		h.cfg = cfg[0]
+	}
+	return h
 }
 
 func (h *UISettingsHandler) getUserPermissions(userID int, isSuper bool) ([]string, []int) {
@@ -237,10 +243,10 @@ func (h *UISettingsHandler) enrichSettings(settingsMap map[string]interface{}) m
 		}
 	}
 	if _, ok := settingsMap["email_enabled"]; !ok {
-		settingsMap["email_enabled"] = true
+		settingsMap["email_enabled"] = h.cfg != nil && strings.TrimSpace(h.cfg.SMTPHost) != ""
 	}
 	if _, ok := settingsMap["ai_enabled"]; !ok {
-		settingsMap["ai_enabled"] = true
+		settingsMap["ai_enabled"] = h.cfg != nil && h.cfg.AIEnabled
 	}
 	return settingsMap
 }

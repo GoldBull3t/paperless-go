@@ -108,12 +108,18 @@ func (h *MailHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser && owner.Valid && int(owner.Int64) != user.ID {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to access this mail account."}`))
+		return
+	}
 	if owner.Valid {
 		o := int(owner.Int64)
 		a.Owner = &o
 	}
 	a.Password = "**********"
-	user := GetUserFromContext(r.Context())
 	a.UserCanChange = true
 	if user != nil && !user.IsSuperuser {
 		a.UserCanChange = (a.Owner == nil || *a.Owner == user.ID)
@@ -168,6 +174,11 @@ func (h *MailHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.AuthType == "" {
 		input.AuthType = "password"
+	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser {
+		uid := user.ID
+		input.Owner = &uid
 	}
 
 	pwdToStore := input.Password
@@ -334,10 +345,12 @@ func (h *MailHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE mail_accounts SET account_type = ? WHERE id = ?", *input.AccountType, id)
 	}
 	if input.Owner != nil {
-		if *input.Owner <= 0 {
-			_, _ = h.db.Exec("UPDATE mail_accounts SET owner_id = NULL WHERE id = ?", id)
-		} else {
-			_, _ = h.db.Exec("UPDATE mail_accounts SET owner_id = ? WHERE id = ?", *input.Owner, id)
+		if user := GetUserFromContext(r.Context()); user == nil || user.IsSuperuser || *input.Owner == user.ID {
+			if *input.Owner <= 0 {
+				_, _ = h.db.Exec("UPDATE mail_accounts SET owner_id = NULL WHERE id = ?", id)
+			} else {
+				_, _ = h.db.Exec("UPDATE mail_accounts SET owner_id = ? WHERE id = ?", *input.Owner, id)
+			}
 		}
 	}
 
@@ -495,11 +508,17 @@ func (h *MailHandler) GetRule(w http.ResponseWriter, r *http.Request) {
 		dt := int(docTypeID.Int64)
 		mr.AssignDocumentType = &dt
 	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser && ownerID.Valid && int(ownerID.Int64) != user.ID {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to access this mail rule."}`))
+		return
+	}
 	if ownerID.Valid {
 		o := int(ownerID.Int64)
 		mr.Owner = &o
 	}
-	user := GetUserFromContext(r.Context())
 	mr.UserCanChange = true
 	if user != nil && !user.IsSuperuser {
 		mr.UserCanChange = (mr.Owner == nil || *mr.Owner == user.ID)
@@ -561,6 +580,11 @@ func (h *MailHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.AssignTags == nil {
 		input.AssignTags = []int{}
+	}
+	user := GetUserFromContext(r.Context())
+	if user != nil && !user.IsSuperuser {
+		uid := user.ID
+		input.Owner = &uid
 	}
 	tagsJSON, _ := json.Marshal(input.AssignTags)
 
@@ -624,9 +648,15 @@ func (h *MailHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 
 func (h *MailHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
-	var exists int
-	if err := h.db.QueryRow("SELECT id FROM mail_rules WHERE id = ?", id).Scan(&exists); err != nil {
+	exists, allowed := h.canModifyMailRow("mail_rules", id, r)
+	if !exists {
 		http.NotFound(w, r)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
 		return
 	}
 
@@ -744,10 +774,12 @@ func (h *MailHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE mail_rules SET stop_processing = ? WHERE id = ?", *input.StopProcessing, id)
 	}
 	if input.Owner != nil {
-		if *input.Owner <= 0 {
-			_, _ = h.db.Exec("UPDATE mail_rules SET owner_id = NULL WHERE id = ?", id)
-		} else {
-			_, _ = h.db.Exec("UPDATE mail_rules SET owner_id = ? WHERE id = ?", *input.Owner, id)
+		if user := GetUserFromContext(r.Context()); user == nil || user.IsSuperuser || *input.Owner == user.ID {
+			if *input.Owner <= 0 {
+				_, _ = h.db.Exec("UPDATE mail_rules SET owner_id = NULL WHERE id = ?", id)
+			} else {
+				_, _ = h.db.Exec("UPDATE mail_rules SET owner_id = ? WHERE id = ?", *input.Owner, id)
+			}
 		}
 	}
 
@@ -756,6 +788,17 @@ func (h *MailHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 
 func (h *MailHandler) DeleteRule(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	exists, allowed := h.canModifyMailRow("mail_rules", id, r)
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return
+	}
 	_, err := h.db.Exec("DELETE FROM mail_rules WHERE id = ?", id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -765,11 +808,19 @@ func (h *MailHandler) DeleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *MailHandler) ListProcessedMail(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.db.Query(`
+	user := GetUserFromContext(r.Context())
+	var whereClause string
+	var args []interface{}
+	if user != nil && !user.IsSuperuser {
+		whereClause = "WHERE (owner_id IS NULL OR owner_id = ?)"
+		args = append(args, user.ID)
+	}
+	rows, err := h.db.Query(fmt.Sprintf(`
 		SELECT id, account_id, rule_id, folder, uid, subject, received, processed, status, error, owner_id
 		FROM processed_mail
+		%s
 		ORDER BY processed DESC
-	`)
+	`, whereClause), args...)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(models.PaginatedResponse{Count: 0, Results: []models.ProcessedMail{}})
@@ -810,6 +861,17 @@ func (h *MailHandler) ListProcessedMail(w http.ResponseWriter, r *http.Request) 
 
 func (h *MailHandler) DeleteProcessedMail(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
+	exists, allowed := h.canModifyMailRow("processed_mail", id, r)
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	if !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail": "You do not have permission to perform this action."}`))
+		return
+	}
 	_, _ = h.db.Exec("DELETE FROM processed_mail WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)
 }

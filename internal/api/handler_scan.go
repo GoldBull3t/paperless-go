@@ -444,12 +444,15 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 				<p class="small text-muted mb-3">Enter the IP or hostname of an eSCL / PWG compatible network scanner or printer.</p>
 				<div class="row g-2 mb-2">
 					<div class="col-sm-5">
+						<label class="visually-hidden" for="newScannerName">Scanner Name</label>
 						<input type="text" class="form-control form-control-sm" id="newScannerName" placeholder="Scanner Name (Optional)">
 					</div>
 					<div class="col-sm-7">
+						<label class="visually-hidden" for="newScannerUrl">Scanner URL</label>
 						<input type="url" class="form-control form-control-sm" id="newScannerUrl" placeholder="http://192.168.1.100:8080/eSCL" required>
 					</div>
 				</div>
+				<div id="scannerFormAlert" class="alert alert-danger py-2 small mb-2" role="alert" style="display:none;"></div>
 				<button type="button" class="btn btn-primary btn-sm" id="btnSaveScanner">Test &amp; Save Scanner</button>
 			</div>
 
@@ -639,12 +642,25 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			addScannerCard.style.display = 'none';
 		});
 
-		// Save Scanner
+		// Save Scanner (accessible inline feedback, no native alert)
+		function showScannerFormError(msg) {
+			const el = document.getElementById('scannerFormAlert');
+			if (!el) return;
+			if (!msg) {
+				el.style.display = 'none';
+				el.textContent = '';
+				return;
+			}
+			el.textContent = msg;
+			el.style.display = 'block';
+		}
+
 		document.getElementById('btnSaveScanner').addEventListener('click', async () => {
 			const name = document.getElementById('newScannerName').value.trim();
 			const url = document.getElementById('newScannerUrl').value.trim();
+			showScannerFormError('');
 			if (!url) {
-				alert('Please enter a scanner URL');
+				showScannerFormError('Please enter a scanner URL.');
 				return;
 			}
 			try {
@@ -662,7 +678,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 				document.getElementById('newScannerUrl').value = '';
 				await loadScanners();
 			} catch (e) {
-				alert('Error registering scanner: ' + e.message);
+				showScannerFormError('Error registering scanner: ' + (e && e.message ? e.message : 'Unknown error'));
 			}
 		});
 
@@ -733,12 +749,30 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 
 							if (t && t.status === 'SUCCESS') {
 								const docId = (t.related_document_ids && t.related_document_ids[0]) || t.related_document;
-								resultContainer.innerHTML = '<div class="alert alert-success d-flex align-items-center justify-content-between p-3">' +
-									'<div><strong>Scan complete!</strong> Document successfully ingested and OCR indexed.</div>' +
-									(docId ? '<a href="/documents/' + docId + '/" class="btn btn-sm btn-success ms-3 text-nowrap">View Document</a>' : '') +
-									'</div>';
+								resultContainer.textContent = '';
+								const alertDiv = document.createElement('div');
+								alertDiv.className = 'alert alert-success d-flex align-items-center justify-content-between p-3';
+								const msgDiv = document.createElement('div');
+								const strong = document.createElement('strong');
+								strong.textContent = 'Scan complete!';
+								msgDiv.appendChild(strong);
+								msgDiv.appendChild(document.createTextNode(' Document successfully ingested and OCR indexed.'));
+								alertDiv.appendChild(msgDiv);
+								if (docId) {
+									const link = document.createElement('a');
+									link.href = '/documents/' + encodeURIComponent(String(docId)) + '/';
+									link.className = 'btn btn-sm btn-success ms-3 text-nowrap';
+									link.textContent = 'View Document';
+									alertDiv.appendChild(link);
+								}
+								resultContainer.appendChild(alertDiv);
 							} else {
-								resultContainer.innerHTML = '<div class="alert alert-danger p-3">Scan failed: ' + (t ? (t.result || 'Unknown error') : 'Timeout') + '</div>';
+								resultContainer.textContent = '';
+								const alertDiv = document.createElement('div');
+								alertDiv.className = 'alert alert-danger p-3';
+								alertDiv.setAttribute('role', 'alert');
+								alertDiv.textContent = 'Scan failed: ' + (t ? (t.result || 'Unknown error') : 'Timeout');
+								resultContainer.appendChild(alertDiv);
 							}
 						}
 					} catch (pollErr) {
@@ -751,19 +785,17 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 				startText.textContent = 'Start Scan & Ingest';
 				progressContainer.style.display = 'none';
 				resultContainer.style.display = 'block';
-				resultContainer.innerHTML = '<div class="alert alert-danger p-3">Failed initiating scan: ' + err.message + '</div>';
+				resultContainer.textContent = '';
+				const alertDiv = document.createElement('div');
+				alertDiv.className = 'alert alert-danger p-3';
+				alertDiv.setAttribute('role', 'alert');
+				alertDiv.textContent = 'Failed initiating scan: ' + (err && err.message ? err.message : 'Unknown error');
+				resultContainer.appendChild(alertDiv);
 			}
 		});
 
 		// Init scanners
 		loadScanners();
-	</script>
-				startText.textContent = 'Start Scan & Ingest';
-				progressContainer.style.display = 'none';
-				resultContainer.style.display = 'block';
-				resultContainer.innerHTML = '<div class="alert alert-danger p-3">Failed to trigger scan: ' + err.message + '</div>';
-			}
-		});
 	</script>
 </body>
 </html>`

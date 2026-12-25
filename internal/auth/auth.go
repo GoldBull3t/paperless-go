@@ -80,19 +80,23 @@ func (s *Service) EnsureAdminUser(adminUser, adminPass, adminEmail string) (bool
 	}
 	token := GenerateToken(40)
 
-	_, err = s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT INTO users (username, password_hash, email, first_name, last_name, is_superuser, is_staff, is_active, auth_token)
 		VALUES (?, ?, ?, 'Admin', 'User', 1, 1, 1, ?)
 	`, adminUser, hash, adminEmail, token)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to create admin user: %w", err)
 	}
+	adminID, _ := res.LastInsertId()
+	if adminID <= 0 {
+		adminID = 1
+	}
 
 	// Create default ui_settings
 	_, _ = s.db.Exec(`
 		INSERT INTO ui_settings (user_id, settings_json)
-		VALUES (1, '{"documentListSize": 25, "theme": "auto"}')
-	`)
+		VALUES (?, '{"documentListSize": 25, "theme": "auto"}')
+	`, adminID)
 
 	// Create default "Inbox" tag
 	_, _ = s.db.Exec(`
@@ -103,8 +107,8 @@ func (s *Service) EnsureAdminUser(adminUser, adminPass, adminEmail string) (bool
 	// Create default "Inbox" saved view
 	_, _ = s.db.Exec(`
 		INSERT INTO saved_views (name, show_on_dashboard, show_in_sidebar, sort_field, sort_reverse, filter_rules, owner_id)
-		VALUES ('Inbox', 1, 1, 'added', 1, '[{"rule_type": 7, "value": "1"}]', 1)
-	`)
+		VALUES ('Inbox', 1, 1, 'added', 1, '[{"rule_type": 7, "value": "1"}]', ?)
+	`, adminID)
 
 	return true, generatedPassword, nil
 }
@@ -162,32 +166,35 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*models.User, error) {
 			token := parts[1]
 			tokenHash := HashToken(token)
 
-			// Check user_sessions first
+			// Check user_sessions first (enforcing expiration TTL)
 			var user models.User
 			err := s.db.QueryRow(`
 				SELECT u.id, u.username, u.email, u.first_name, u.last_name, u.is_superuser, u.is_staff, u.is_active, u.date_joined
 				FROM user_sessions s
 				JOIN users u ON s.user_id = u.id
 				WHERE s.token_hash = ? AND u.is_active = 1
+				  AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)
+				  AND s.last_active_at > datetime('now', '-30 days')
 			`, tokenHash).Scan(&user.ID, &user.Username, &user.Email, &user.FirstName, &user.LastName, &user.IsSuperuser, &user.IsStaff, &user.IsActive, &user.DateJoined)
 			if err == nil {
 				_, _ = s.db.Exec("UPDATE user_sessions SET last_active_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash)
 				return &user, nil
 			}
 
-			// Fallback check users table (API tokens)
+			// Fallback check users table (stateless API tokens — do NOT mix into revocable user_sessions)
 			err = s.db.QueryRow(`
 				SELECT id, username, email, first_name, last_name, is_superuser, is_staff, is_active, date_joined
 				FROM users WHERE auth_token = ? AND is_active = 1
 			`, token).Scan(&user.ID, &user.Username, &user.Email, &user.FirstName, &user.LastName, &user.IsSuperuser, &user.IsStaff, &user.IsActive, &user.DateJoined)
 			if err == nil {
-				_ = s.CreateSession(user.ID, token, r)
 				return &user, nil
 			}
 		}
+		// Never fall back to sessionid cookie when an Authorization header was explicitly provided
+		return nil, fmt.Errorf("unauthorized")
 	}
 
-	// 2. Check session cookie
+	// 2. Check session cookie (enforcing expiration TTL)
 	cookie, err := r.Cookie("sessionid")
 	if err == nil && cookie.Value != "" {
 		tokenHash := HashToken(cookie.Value)
@@ -197,6 +204,8 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*models.User, error) {
 			FROM user_sessions s
 			JOIN users u ON s.user_id = u.id
 			WHERE s.token_hash = ? AND u.is_active = 1
+			  AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)
+			  AND s.last_active_at > datetime('now', '-30 days')
 		`, tokenHash).Scan(&user.ID, &user.Username, &user.Email, &user.FirstName, &user.LastName, &user.IsSuperuser, &user.IsStaff, &user.IsActive, &user.DateJoined)
 		if err == nil {
 			_, _ = s.db.Exec("UPDATE user_sessions SET last_active_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash)
@@ -227,9 +236,12 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*models.User, error) {
 }
 
 func GenerateToken(length int) string {
+	if length < 2 {
+		length = 2
+	}
 	bytes := make([]byte, length/2)
 	if _, err := rand.Read(bytes); err != nil {
-		return "fallback-token-random-paperless-go"
+		panic(fmt.Sprintf("crypto/rand failure generating token: %v", err))
 	}
 	return hex.EncodeToString(bytes)
 }

@@ -52,8 +52,9 @@ func TestSystemEndpoints(t *testing.T) {
 		t.Errorf("expected status 'healthy', got %v", statusMap["status"])
 	}
 
-	// 2. Test PrometheusMetrics (/metrics)
+	// 2. Test PrometheusMetrics (/metrics) from loopback
 	reqMetrics := httptest.NewRequest("GET", "/metrics", nil)
+	reqMetrics.RemoteAddr = "127.0.0.1:1234"
 	wMetrics := httptest.NewRecorder()
 	h.PrometheusMetrics(wMetrics, reqMetrics)
 
