@@ -252,3 +252,33 @@ func TestCleanBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestESCLSSRFBlocksHostnameLoopbackAndRedirect(t *testing.T) {
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "false")
+
+	// Hostname loopback and metadata hosts must be rejected by CleanBaseURL
+	for _, bad := range []string{
+		"http://localhost:8000",
+		"http://sub.localhost:8000/eSCL",
+		"http://127.0.0.1:8000/eSCL",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[::1]:8000/eSCL",
+	} {
+		if _, err := CleanBaseURL(bad); err == nil {
+			t.Errorf("expected CleanBaseURL(%q) to reject SSRF target", bad)
+		}
+	}
+
+	// Redirect to loopback/metadata must be blocked by CheckRedirect
+	client := NewESCLClient()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer server.Close()
+
+	// Even with loopback allowed for httptest, redirect to metadata IP must fail
+	t.Setenv("PAPERLESS_ESCL_ALLOW_LOOPBACK", "true")
+	if _, err := client.QueryCapabilities(server.URL); err == nil {
+		t.Fatalf("expected QueryCapabilities to block redirect to metadata IP")
+	}
+}

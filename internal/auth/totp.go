@@ -121,7 +121,9 @@ func GenerateRecoveryCodes() []string {
 	var codes []string
 	for i := 0; i < 8; i++ {
 		b := make([]byte, 8)
-		_, _ = rand.Read(b)
+		if _, err := rand.Read(b); err != nil {
+			panic(fmt.Sprintf("crypto/rand failure generating recovery code: %v", err))
+		}
 		code := fmt.Sprintf("%x-%x", b[:4], b[4:])
 		codes = append(codes, code)
 	}

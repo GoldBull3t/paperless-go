@@ -1,6 +1,18 @@
 # Reliability Roadmap — `paperless-go`
 
-1. **Phase A — Eliminate Silent Data Loss (Immediate):** Fix `BUG-001` (`BulkEdit` `merge`), `BUG-003` (`Merge` zstd & failure gate), `BUG-004` (`RotateVaultKey` recovery re-wrap & error checks), `BUG-006`/`BUG-017` (complete media backups + restore verification), `BUG-007` (PDF ops on encrypted/vault docs), `BUG-008` (`ToggleDocument` error handling).
-2. **Phase B — Remove False-Success Stubs & UI Defects:** Fix `BUG-002` (`/scan` stray JS), `BUG-005` (`BulkEdit` no-op stubs), `BUG-012` (`ui_settings` real SMTP/AI flags), `BUG-014` (`BulkEdit` 403 on unauthorized docs), `BUG-016` (`TrashAction` vault guard).
-3. **Phase C — Concurrency, Queue & Search Reliability:** Move queue dispatch to DB-backed poller (`BUG-019`), add per-client WS writer goroutines (`PERF-004`), enable `-race` in Linux CI, fix `BUG-009` (UTF-8 rune truncation), `BUG-010` (`content__icontains`), `BUG-011` (FTS5 title trigger for `zstd:`), `BUG-013` (`Tags.Get` count).
-4. **Phase D — Scale & Observability:** Optimize `DocumentsHandler.List` pagination (`PERF-001`), stream vault decryption (`PERF-002`), add structured error logging & Prometheus alerts for failed backups/DLQ tasks.
+**Last Updated:** 2026-12-25 (Commit `f6cd0a8`)
+
+1. **Immediate (Week 1):**
+   - Implement two-phase atomic vault key rotation (`BUG-NEW-01`).
+   - Fix `custom_field_id` → `field_id` in `BulkEditObjects` (`BUG-NEW-02`).
+   - Fix `Merge` multi-doc decryption & `BulkEdit` vault/tx separation (`BUG-NEW-03`, `BUG-NEW-05`).
+   - Stop swallowing errors in `Rotate`/`EditPDF`/`RemovePassword` (`BUG-NEW-06`).
+2. **Short-Term (Weeks 2–3):**
+   - Decompress zstd in `Autocomplete` (`BUG-NEW-04`).
+   - Remove per-request `PRAGMA quick_check` from `SystemStatus` (`BUG-NEW-11`).
+   - Clean up child tables explicitly in `TrashAction` `empty` (`BUG-NEW-07`).
+   - Fix test temp dir isolation (`BUG-NEW-10`) and delete untracked `.secret_key` files.
+3. **Medium-Term (Month 1–2):**
+   - Streaming chunked vault encryption (`PPLX:VAULT:2`) and streaming webhook uploads (`BE-NEW-08`).
+   - Add automated CI backup-and-restore verification drill.
+   - Add Playwright E2E + k6/vegeta load benchmark suite with 10k+ seeded documents.

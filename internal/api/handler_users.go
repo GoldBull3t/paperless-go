@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
+	"paperless-go/internal/auth"
 	"paperless-go/internal/database"
 	"paperless-go/internal/models"
 )
@@ -293,8 +294,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Username is required", http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(input.Password) == "" {
-		http.Error(w, "Password is required", http.StatusBadRequest)
+	if len(strings.TrimSpace(input.Password)) < 8 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail": "Password must be at least 8 characters long."}`))
 		return
 	}
 
@@ -359,9 +362,16 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE users SET username = ? WHERE id = ?", *input.Username, id)
 	}
 	if input.Password != nil && strings.TrimSpace(*input.Password) != "" {
+		if len(*input.Password) < 8 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail": "Password must be at least 8 characters long."}`))
+			return
+		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(*input.Password), bcrypt.DefaultCost)
 		if err == nil {
-			_, _ = h.db.Exec("UPDATE users SET password_hash = ? WHERE id = ?", string(hash), id)
+			_, _ = h.db.Exec("UPDATE users SET password_hash = ?, auth_token = ? WHERE id = ?", string(hash), auth.GenerateToken(40), id)
+			_, _ = h.db.Exec("DELETE FROM user_sessions WHERE user_id = ?", id)
 		}
 	}
 	if input.Email != nil {
@@ -381,6 +391,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.IsActive != nil {
 		_, _ = h.db.Exec("UPDATE users SET is_active = ? WHERE id = ?", *input.IsActive, id)
+		if !*input.IsActive {
+			_, _ = h.db.Exec("DELETE FROM user_sessions WHERE user_id = ?", id)
+			_, _ = h.db.Exec("UPDATE users SET auth_token = ? WHERE id = ?", auth.GenerateToken(40), id)
+		}
 	}
 
 	if input.Groups != nil {

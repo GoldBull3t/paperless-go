@@ -458,7 +458,7 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if !strings.HasPrefix(filepath.Clean(targetPath), cleanMedia) {
+	if !strings.HasPrefix(filepath.Clean(targetPath), cleanMedia+string(os.PathSeparator)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -699,11 +699,21 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 
 	<script>
 		function copyLink() {
-			navigator.clipboard.writeText(window.location.href.split('?')[0]).then(() => {
+			const url = window.location.href.split('?')[0];
+			const showToast = (msg, ok) => {
 				const toast = document.getElementById('copyToast');
+				toast.textContent = msg;
+				toast.style.background = ok ? '#198754' : '#dc3545';
 				toast.style.display = 'block';
 				setTimeout(() => { toast.style.display = 'none'; }, 2500);
-			});
+			};
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(url)
+					.then(() => showToast('Link copied to clipboard!', true))
+					.catch(() => showToast('Could not copy link automatically.', false));
+			} else {
+				showToast('Clipboard API unavailable on this connection.', false);
+			}
 		}
 	</script>
 </body>

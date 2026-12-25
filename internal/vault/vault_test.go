@@ -305,3 +305,93 @@ func TestVault_RotateKeyRotatesRecoveryAndShredsThumb(t *testing.T) {
 		t.Fatalf("Decrypted content mismatch: got %q want %q", string(got), plain)
 	}
 }
+
+func TestVault_ChangePasswordRequiresOldWhileUnlocked(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := database.Open(filepath.Join(tmpDir, "chpwd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	vm := NewVaultManager(db, tmpDir)
+	if _, err := vm.Setup("CorrectOldPass123!", 15); err != nil {
+		t.Fatal(err)
+	}
+	if !vm.IsUnlocked() {
+		t.Fatal("expected vault to be unlocked after Setup")
+	}
+
+	// Must reject empty or wrong old password even while unlocked (MASTER-01)
+	if err := vm.ChangeMasterPassword("", "AttackerPass123!"); err == nil {
+		t.Fatal("expected error when oldPassword is empty while unlocked")
+	}
+	if err := vm.ChangeMasterPassword("WrongOldPass123!", "AttackerPass123!"); err == nil {
+		t.Fatal("expected error when oldPassword is wrong while unlocked")
+	}
+
+	// Original password must still unlock
+	vm.Lock()
+	if ok, _, err := vm.Unlock("CorrectOldPass123!"); !ok || err != nil {
+		t.Fatalf("original password should still work after rejected change: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestVault_RotateKeyAtomicOnMidLoopFailure(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := database.Open(filepath.Join(tmpDir, "atomic_rot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	mediaDir := filepath.Join(tmpDir, "media")
+	origDir := filepath.Join(mediaDir, "documents", "originals")
+	_ = os.MkdirAll(origDir, 0755)
+
+	vm := NewVaultManager(db, mediaDir)
+	if _, err := vm.Setup("AtomicPass2026!", 15); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := db.Exec("INSERT INTO documents (title, original_filename, checksum, mime_type) VALUES ('Doc1', 'doc1.pdf', 'c1', 'application/pdf')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, _ := res1.LastInsertId()
+	path1 := filepath.Join(origDir, fmt.Sprintf("%07d.pdf", id1))
+	plain1 := "DOC1_SECRET_BYTES"
+	_ = os.WriteFile(path1, []byte(plain1), 0644)
+	if _, err := vm.ToggleDocument(int(id1)); err != nil {
+		t.Fatal(err)
+	}
+
+	res2, err := db.Exec("INSERT INTO documents (title, original_filename, checksum, mime_type, is_vault) VALUES ('Doc2', 'doc2.pdf', 'c2', 'application/pdf', 1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, _ := res2.LastInsertId()
+	path2 := filepath.Join(origDir, fmt.Sprintf("%07d.pdf", id2))
+	// Corrupt doc2 ciphertext so phase 1 decryption fails mid-loop
+	corruptPayload := append(append([]byte{}, crypto.VaultMagicHeader...), []byte("corrupted-payload-bytes")...)
+	_ = os.WriteFile(path2, corruptPayload, 0644)
+
+	if _, _, err := vm.RotateVaultKeyWithRecovery("AtomicPass2026!", mediaDir); err == nil {
+		t.Fatal("expected rotation to fail when doc2 is corrupted")
+	}
+
+	// Doc1 MUST still be decryptable with the unchanged old VMEK (MASTER-02)
+	s, err := vm.OpenDecryptedStream(path1)
+	if err != nil {
+		t.Fatalf("doc1 became undecryptable after failed mid-loop rotation: %v", err)
+	}
+	got, _ := io.ReadAll(s)
+	_ = s.Close()
+	if string(got) != plain1 {
+		t.Fatalf("doc1 content mismatch after failed rotation: got %q want %q", string(got), plain1)
+	}
+	// Ensure no leftover staged files remain
+	if _, err := os.Stat(path1 + ".rot_v2.tmp"); !os.IsNotExist(err) {
+		t.Fatalf("expected staged temp file to be cleaned up on rollback")
+	}
+}

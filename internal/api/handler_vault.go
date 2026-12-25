@@ -416,7 +416,7 @@ func (h *VaultHandler) VaultPage(w http.ResponseWriter, r *http.Request) {
 			color: var(--text-main);
 			font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 			margin: 0;
-			min-height: 100vh;
+			min-height: 100dvh;
 			display: flex;
 			flex-direction: column;
 		}

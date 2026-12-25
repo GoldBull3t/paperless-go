@@ -30,9 +30,8 @@ func NewRouter(
 ) *chi.Mux {
 	r := chi.NewRouter()
 
-	// Standard middlewares
+	// Standard middlewares (do not use middleware.RealIP unconditionally; trusted proxies are gated explicitly)
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Compress(5))
@@ -514,7 +513,8 @@ func NewRouter(
 			cleanRel := filepath.Clean("/" + relPath)
 			targetFile := filepath.Join(langPath, cleanRel)
 			cleanLang := filepath.Clean(langPath)
-			if strings.HasPrefix(filepath.Clean(targetFile), cleanLang) {
+			cleanTarget := filepath.Clean(targetFile)
+			if cleanTarget == cleanLang || strings.HasPrefix(cleanTarget, cleanLang+string(os.PathSeparator)) {
 				if info, err := os.Stat(targetFile); err == nil && !info.IsDir() {
 					http.ServeFile(w, r, targetFile)
 					return

@@ -1,15 +1,16 @@
-# UI Visual Design Audit — `paperless-go`
+# UI Visual Audit — `paperless-go`
 
-## 1. Visual Strengths
-- Clean, modern Bootstrap 5 card aesthetic across Login, `/vault`, `/scan`, `/share/{slug}`, and 404 pages.
-- Consistent brand green palette (`#17541f` light / `#1f7a2d` dark) with automatic `@media (prefers-color-scheme: dark)` support.
-- Thoughtful touches on Login: password visibility toggle, Caps Lock warning, loading button state (`Verifying...`).
-- Clear status hero card on `/vault` with distinct icons/badges for Unconfigured, Locked, and Unlocked.
+**Audit Date:** 2026-12-25 (Commit `f6cd0a8`)
 
-## 2. Visual Inconsistencies & Defects
-1. **Broken raw text on `/scan` (`UX-001` / `BUG-002`):** Raw JS code visible at bottom of viewport breaks layout polish.
-2. **Dark mode mismatch with Angular SPA:** Custom portals rely strictly on OS `prefers-color-scheme: dark`, ignoring the user's explicit light/dark theme toggle stored in `ui_settings`.
-3. **Duplicated inline CSS/SVG across 4 Go files:** Each custom HTML page (`handler_auth.go`, `handler_vault.go`, `handler_scan.go`, `handler_share_links.go`) and `router.go` copy-pastes nearly identical `<style>` blocks and logo SVGs instead of sharing a template.
-4. **Hardcoded `height: 100vh` on 404/Expired Share cards:** Can clip vertically on short mobile viewports in landscape orientation; prefer `min-height: 100dvh`.
-5. **`/share/{slug}` title truncation:** `.doc-title { max-width: 450px }` can overflow awkwardly on narrow screens (<480px); prefer `max-width: 100%` with flexbox `min-width: 0`.
-6. **Hardcoded English badge/button labels** alongside localized Portuguese/international Angular UI.
+## 1. Visual Consistency Assessment
+- **Main Angular App:** Uses the upstream compiled Paperless-ngx Angular bundle across 37 locales (`web/static/frontend/`), inheriting mature Bootstrap-based visual hierarchy, document viewer, and responsive tables.
+- **Custom Go HTML Portals (`/accounts/login/`, `/vault`, `/scan`, `/share/{slug}`, `404`):**
+  - Clean, cohesive green Paperless brand accent (`#17541f` light / `#1f7a2d` dark), rounded cards, subtle borders, and dark-mode CSS custom properties.
+  - **Strengths:** Consistent inline SVG document logo mark, accessible dark-mode warning override (`.text-warning-accessible`) on `/vault`, clean `404` and expired share-link states.
+  - **Inconsistencies Verified in Code:**
+    1. CSS `:root` tokens and `<svg>` logos are copy-pasted inline across 5 separate Go files (`handler_auth.go`, `handler_vault.go`, `handler_scan.go`, `handler_share_links.go`, `router.go`).
+    2. `/scan` uses `border-dashed` and `border-radius: 12px` while `/vault` uses `14px` and `box-shadow: 0 4px 20px`.
+    3. `/vault` uses `100vh` while login, share, and 404 use `100dvh`.
+
+## 2. Live Screenshot Verification Required
+Run Playwright visual regression snapshots at `1440×900`, `1024×768`, `768×1024`, and `390×844` (light & dark mode) before final release sign-off.

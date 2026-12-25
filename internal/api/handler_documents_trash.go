@@ -173,6 +173,10 @@ func (h *DocumentsHandler) TrashAction(w http.ResponseWriter, r *http.Request) {
 				if _, err := tx.ExecContext(r.Context(), "DELETE FROM document_custom_fields WHERE document_id = ?", id); err != nil {
 					return fmt.Errorf("failed deleting custom fields for document %d: %w", id, err)
 				}
+				_, _ = tx.ExecContext(r.Context(), "DELETE FROM share_links WHERE document_id = ?", id)
+				_, _ = tx.ExecContext(r.Context(), "DELETE FROM share_link_bundle_items WHERE document_id = ?", id)
+				_, _ = tx.ExecContext(r.Context(), "DELETE FROM document_embeddings WHERE document_id = ?", id)
+				_, _ = tx.ExecContext(r.Context(), "DELETE FROM document_history WHERE document_id = ?", id)
 			}
 			return nil
 		})

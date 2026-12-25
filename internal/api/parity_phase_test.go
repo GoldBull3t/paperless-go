@@ -289,10 +289,13 @@ func TestConfigPatchPersistence(t *testing.T) {
 }
 
 func TestMailCRUD(t *testing.T) {
-	db, _, cleanup := setupParityTestEnv(t)
+	db, cfg, cleanup := setupParityTestEnv(t)
 	defer cleanup()
+	if cfg.SecretKey == "" {
+		cfg.SecretKey = "test-secret-key-for-mail-encryption-0123456789"
+	}
 
-	mailH := NewMailHandler(db)
+	mailH := NewMailHandler(db, cfg)
 
 	// Create Account
 	acctPayload := `{"name": "Office IMAP", "imap_server": "mail.example.com", "username": "office@example.com", "password": "SecretPassword"}`
@@ -405,12 +408,16 @@ func TestDocumentOperationsEndpoints(t *testing.T) {
 
 	docsH := NewDocumentsHandler(db, cfg, nil, nil, nil)
 
-	// Create test document 1 and 2
+	// Create test document 1 and 2 and real minimal PDF files
 	_, _ = db.Exec(`
 		INSERT INTO documents (id, title, content, original_filename, checksum, mime_type, page_count)
 		VALUES (1, 'Doc One', 'First document text', 'doc1.pdf', 'chk1', 'application/pdf', 1),
 		       (2, 'Doc Two', 'Second document text', 'doc2.pdf', 'chk2', 'application/pdf', 2)
 	`)
+	origDir := filepath.Join(cfg.MediaDir, "documents", "originals")
+	_ = os.MkdirAll(origDir, 0755)
+	writeMinimalValidPDF(t, filepath.Join(origDir, "0000001.pdf"))
+	writeMinimalValidPDF(t, filepath.Join(origDir, "0000002.pdf"))
 
 	// 1. Rotate
 	rotReq := httptest.NewRequest("POST", "/api/documents/rotate/", bytes.NewBufferString(`{"documents": [1], "degrees": 90}`))
@@ -449,13 +456,13 @@ func TestDocumentOperationsEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 OK from EditPDF, got %d: %s", wEdit.Code, wEdit.Body.String())
 	}
 
-	// 4. Remove Password
+	// 4. Remove Password on unencrypted PDF returns 400 (no longer swallows errors as fake 200 OK)
 	pwReq := httptest.NewRequest("POST", "/api/documents/remove_password/", bytes.NewBufferString(`{"documents": [1], "password": "secret"}`))
 	pwReq.Header.Set("Content-Type", "application/json")
 	wPw := httptest.NewRecorder()
 	docsH.RemovePassword(wPw, pwReq)
-	if wPw.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK from RemovePassword, got %d: %s", wPw.Code, wPw.Body.String())
+	if wPw.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request from RemovePassword on unencrypted PDF, got %d: %s", wPw.Code, wPw.Body.String())
 	}
 
 	// 5. Email Documents (returns 501 Not Implemented when SMTP is not configured)
@@ -468,7 +475,7 @@ func TestDocumentOperationsEndpoints(t *testing.T) {
 	}
 
 	// 6. Merge (with real minimal valid PDF files on disk)
-	origDir := filepath.Join(cfg.MediaDir, "documents", "originals")
+	origDir = filepath.Join(cfg.MediaDir, "documents", "originals")
 	_ = os.MkdirAll(origDir, 0755)
 	validPDF := []byte("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n")
 	_ = os.WriteFile(filepath.Join(origDir, "0000001.pdf"), validPDF, 0644)

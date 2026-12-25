@@ -1,16 +1,18 @@
 # Design System Review — `paperless-go`
 
+**Audit Date:** 2026-12-25 (Commit `f6cd0a8`)
+
 ## 1. Current State
-- **Primary UI:** Official Paperless-ngx Angular v3.3.2 SPA (Bootstrap 5 + ngx-bootstrap + custom Angular SCSS compiled into `web/static/frontend/`).
-- **Custom Portals:** 5 inline HTML strings embedded directly inside Go handlers (`handler_auth.go`, `handler_vault.go`, `handler_scan.go`, `handler_share_links.go`, `router.go`).
+- **Main App (Angular):** Cohesive upstream Paperless-ngx Bootstrap/ng-bootstrap design system.
+- **Custom Go Portals:** Ad-hoc inline HTML/CSS strings embedded inside Go handler files (`handler_auth.go`, `handler_vault.go`, `handler_scan.go`, `handler_share_links.go`, `router.go`). No shared template engine or design-token stylesheet exists for Go-rendered pages.
 
-## 2. Structural Debt
-- **No shared template/layout layer:** CSS custom properties (`--bg-app`, `--bg-card`, `--primary-color`, etc.), header bars, SVG brand marks, and toast notifications are copy-pasted across 5 Go files.
-- **No theme synchronization:** Custom portals read only OS `prefers-color-scheme`, disconnected from Paperless `ui_settings` theme preference.
-- **No shared client JS helper:** `getCSRFToken()` is duplicated in `handler_vault.go` and `handler_scan.go`.
+## 2. Token Drift Observed
+- Card border radius varies (`12px` login/scan/404 vs `14px` vault).
+- Shadows vary (`0 10px 25px` login/404 vs `0 4px 20px` vault vs `0 4px 15px` scan).
+- Viewport height uses `100dvh` on login/share/404 vs `100vh` on vault.
+- Brand logo `<svg>` duplicated in 4+ Go files.
 
-## 3. Recommended Consolidation
-1. Extract shared `web/templates/` using Go `html/template` + `embed.FS` with a single `base.html` layout and shared `portal.css` / `portal.js`.
-2. Reuse exact Bootstrap 5 tokens and CSS custom properties from Paperless-ngx.
-3. Add a reusable accessible toast/alert component (`role="status"` / `role="alert"`).
-4. Add lightweight i18n lookup helper matching the user's locale (`en-US`, `pt-PT`, `pt-BR`).
+## 3. Recommended Refactor
+1. Create `internal/api/templates/` using Go `embed.FS` + `html/template`.
+2. Extract a single `web/static/portals.css` holding `--bg-app`, `--bg-card`, `--primary-color`, `--warning-color`, focus rings, and `prefers-reduced-motion` rules.
+3. Share a single header/footer/logo partial across `/accounts/login/`, `/vault`, `/scan`, `/share/{slug}`, and `404`.

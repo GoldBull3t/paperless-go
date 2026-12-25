@@ -1,104 +1,84 @@
 # Security Audit Report — `paperless-go`
 
 **Audit Date:** 2026-12-25  
-**Target Repository:** `paperless-go` (`c:\Users\Bernas\Downloads\paperless-go-main`)  
-**Head Commit:** `8382be9` (`Atualizar README.md com documentacao profissional e precisa`)  
-**Overall Security Posture:** **NOT READY FOR PRODUCTION WITH HIGHLY CONFIDENTIAL DOCUMENTS**
+**Target:** `c:\Users\Bernas\Downloads\paperless-go-main` (Commit `f6cd0a8`)  
+**Auditor Role:** Senior Application Security Engineer & Backend Architect  
+**Scope:** Independent, fresh security audit of the entire codebase (no source code modified during audit).
 
-> **Stack Discrepancy Notice:** The audit brief references a customized Python/Django/Celery/Redis/PostgreSQL fork of Paperless-ngx. Repository inspection confirmed that this codebase is **`paperless-go`**, a **single-binary Go 1.26 rewrite** using **SQLite WAL + FTS5**, in-process **Goroutine task queue**, pure-Go crypto/vault (`Argon2id + HKDF + AES-256-GCM`), and static serving of the official **Paperless-ngx Angular v3.3.2 SPA**. Accordingly, Python-specific checks (Bandit, `pip-audit`, Django ORM, Celery, Redis, PostgreSQL) are **N/A** and were mapped to their Go/SQLite equivalents (`go vet`, `go test`, Go stdlib/chi/sqlite/crypto audit).
+> [!IMPORTANT]
+> **Critical Architectural Reality:** Despite the audit brief referencing a Python/Django Paperless-ngx fork, this repository is **`paperless-go`** — a ground-up **Go 1.26 / chi / SQLite (WAL + FTS5)** backend serving the compiled Angular Paperless-ngx frontend (`web/static/frontend/<37 locales>/`). Python/Django tools (`bandit`, `pip-audit`, `pytest`) do not apply; Go equivalents (`go vet`, `go test -race`, `gosec`, `govulncheck`, `gitleaks`, `trivy`) apply instead.
 
 ---
 
 ## 1. Executive Summary
 
-`paperless-go` demonstrates thoughtful security engineering foundations: Argon2id + HKDF envelope encryption for the Vault, parameterized SQL queries throughout, bcrypt password hashing, per-device SHA-256-hashed sessions, CSRF middleware for cookie auth, attachment validation in the email/webhook path, `VACUUM INTO` online backups, `ShredFile` overwrite helpers, and non-root Alpine container execution.
+Commit `f6cd0a8` remediated many serious issues from an earlier audit (including OIDC account takeover by email, vault search leaks, CORS prefix bypass, `/scan` DOM XSS, and `/metrics` exposure). **However, our independent re-audit identified multiple confirmed HIGH and MEDIUM vulnerabilities** — including two critical gaps where `audit/RE_AUDIT_REPORT.md` incorrectly marked issues as remediated:
 
-However, the audit identified **multiple confirmed CRITICAL and HIGH vulnerabilities** that break document confidentiality, multi-user isolation, vault protection, authentication safety, and brute-force defenses:
+1. **Confirmed HIGH — `SEC-NEW-01` (Vault Master Password Bypass While Unlocked):** `VaultManager.ChangeMasterPassword` (`internal/vault/vault.go:462-477`) **never verifies `oldPassword`** if the vault is currently unlocked. A hijacked/unattended superuser session can permanently take over the vault master password.
+2. **Confirmed HIGH — `SEC-NEW-02` (Incomplete SSRF Protection in eSCL Scanner):** Despite a comment claiming to resolve hostnames, `scanner.CleanBaseURL` (`internal/scanner/escl.go:79-85`) only calls `net.ParseIP(hostLower)`. Hostnames like `http://localhost:8000` or DNS aliases to `169.254.169.254`, plus HTTP `302` redirects, bypass the guard completely. Compounded by **missing `requireSuperuser`** on all `/api/scanners` and `/api/scan` mutation/probe routes (`internal/api/handler_scan.go`).
+3. **Confirmed HIGH — `SEC-NEW-03` (Vault/At-Rest Key Rotation Data-Loss Hazard):** `RotateVaultKeyWithRecovery` (`internal/vault/vault.go:633-702`) overwrites encrypted files in place with `newVMEK` **before** updating `vault_config`. Any mid-loop failure leaves earlier documents **permanently undecryptable** with `oldVMEK`.
+4. **Confirmed HIGH — `SEC-NEW-04` (Bulk PDF Operations Bypass Vault Lock & Decryption):** `BulkEdit` `rotate`, `merge`, and `reprocess` (`internal/api/handler_documents_bulk.go:404-520`) do **not** call `hasLockedVaultDoc` or `withDecryptedPDFFile`. `DocumentsHandler.Merge` (`internal/api/handler_documents_pdf.go:220-231`) decrypts only `targetPath`, not `srcPath` (#2..N).
+5. **Confirmed MEDIUM — `SEC-NEW-05` (Silent Plaintext Credential Fallback):** `MailHandler.CreateAccount` and `UpdateAccount` (`internal/api/handler_mail.go:188-206`, `292-320`) silently persist plaintext IMAP passwords and OAuth secrets/refresh tokens if `crypto.EncryptString` returns an error.
+6. **Confirmed MEDIUM — `SEC-NEW-06` (Auth Cookie Leaks Permanent API Token):** `AuthMiddleware` (`internal/api/middleware.go:60-68`) sets the `sessionid` cookie to raw `*user.AuthToken` when a request authenticates via header without a cookie.
+7. **Confirmed MEDIUM — `SEC-NEW-07` (`BulkEditObjects` Ownership Hijack & Missing Superuser Check):** `BulkEditObjects` (`internal/api/handler_bulk.go:54-62`, `154-160`) lets non-superusers reassign `owner_id IS NULL` shared tags/correspondents/document_types/storage_paths to arbitrary users, and lets non-superusers delete global `custom_fields` (which currently also crashes due to wrong column name `custom_field_id`).
+8. **Confirmed MEDIUM — `SEC-NEW-08` (`X-Forwarded-Proto` / `X-Forwarded-For` Spoofing):** `handler_auth.go` lines `176, 355, 707, 1049, 1101` ignore `PAPERLESS_TRUSTED_PROXIES` for `Secure` cookies; `internal/auth/sessions.go:122-135` blindly trusts `X-Forwarded-For`/`X-Real-IP`; `router.go:34` uses `middleware.RealIP` unconditionally.
 
-| Severity | Confirmed | Potential | Total |
-| :--- | :---: | :---: | :---: |
-| **CRITICAL** | 2 | 0 | 2 |
-| **HIGH** | 12 | 2 | 14 |
-| **MEDIUM** | 11 | 2 | 13 |
-| **LOW** | 5 | 1 | 6 |
-| **INFO** | 2 | 0 | 2 |
-| **Total** | **32** | **5** | **37** |
-
-### Top Blockers
-1. **OIDC Account Takeover (SEC-001, CRITICAL):** `OIDCCallback` links external identities by unverified `email` OR `username`, overwriting `oidc_sub` on existing accounts including superusers, and ignores `OIDCAutoCreate`.
-2. **Global Search & Autocomplete Leak Locked Vault Documents (SEC-002, CRITICAL):** `/api/search/` and `/api/search/autocomplete/` do not filter `is_vault = 0` when the vault is locked, leaking titles, content snippets, and highlights.
-3. **Systematic Cross-User Vault Isolation Bypass (SEC-003, HIGH):** 19 call sites in `handler_documents.go`, `handler_documents_bulk.go`, and `handler_documents_pdf.go` call global `h.vm.IsUnlocked()` instead of `h.vm.IsUnlockedForUser(user.ID)`. Additionally, `Setup()`, `Recover()`, and `RotateVaultKey()` leave `unlockedUserID = 0`, opening the vault to all users.
-4. **Vault Rate-Limit Bypass via `r.RemoteAddr` Port (SEC-004, HIGH):** `/api/vault/unlock/` and `/api/vault/recover/` key the rate limiter on `r.RemoteAddr` (including ephemeral TCP port), allowing unlimited brute-force attempts.
-5. **Broken Vault Recovery Key After VMEK Rotation (SEC-005, HIGH):** `RotateVaultKey()` never re-wraps `recovery_wrapped_key_hex` with the new VMEK and ignores encryption errors before shredding the temp file.
-6. **IDOR / BOLA on Mail Rules, Mail Accounts, Processed Mail & User Directory (SEC-006, HIGH):** Non-superusers can read, update, and delete other users' mail rules and read mail accounts/logs and the full user directory.
-7. **Stored / Inline XSS via Upload & Public Share Links (SEC-007, HIGH):** `PostDocument` skips `ValidateAttachment`; `Preview` and `PublicAccess` serve arbitrary MIME types inline while CSP allows `'unsafe-inline' 'unsafe-eval'`.
-8. **CORS Prefix Bypass (SEC-008, HIGH):** Default `AllowOriginFunc` checks `strings.HasPrefix(origin, "http://localhost")`, matching `http://localhost.evil.com` with `AllowCredentials: true`.
+**Verdict:** **NOT YET READY for highly confidential production workloads.** Do not deploy for sensitive multi-user production until all HIGH findings above and the runtime verification gates (Linux `-race`, `govulncheck`, `gosec`, `trivy`, Playwright/axe-core, backup restore drill) are completed.
 
 ---
 
-## 2. Scope & Methodology
+## 2. Verification Environment & Tooling
 
-- **Static & Manual Source Review:** `cmd/server/`, `internal/api/`, `internal/auth/`, `internal/vault/`, `internal/crypto/`, `internal/consumer/`, `internal/scanner/`, `internal/workflow/`, `internal/database/`, `internal/queue/`, `internal/backup/`, `internal/oidc/`, `internal/mail/`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/docker.yml`.
-- **Automated Baseline Executed:**
-  - `go vet ./...` → **Exit 0 (0 issues)**.
-  - `go test -count=1 ./...` → **All 21 test packages passed (19s)**.
-  - `go test -race ./...` → Unavailable on host (`CGO_ENABLED=0` / no C compiler).
-- **Tools Not Installed on Audit Host:** `govulncheck`, `gosec`, `gitleaks`, `semgrep`, `trivy`, `docker`. Recommended for CI execution in [SECURITY_TEST_PLAN.md](file:///c:/Users/Bernas/Downloads/paperless-go-main/audit/SECURITY_TEST_PLAN.md).
+| Check / Tool | Status | Notes |
+| :--- | :--- | :--- |
+| `go version` | `go1.27.2 windows/amd64` | Repo `go.mod` targets `go 1.26.0` |
+| `go vet ./...` | ✅ Exit 0 | Clean |
+| `go test -count=1 ./...` | ✅ 21/21 packages pass | Executed directly in this audit (18s) |
+| `go test -race ./...` | ⏭️ Not run locally | Windows environment lacks CGO GCC; runs in Linux CI (`.github/workflows/docker.yml`) |
+| `gosec` / `govulncheck` / `gitleaks` / `trivy` | ❌ Not installed | Not present in local workspace or CI workflow yet |
+| `bandit` / `pip-audit` / `pytest` | N/A | Go codebase, not Python/Django |
 
 ---
 
 ## 3. Domain-by-Domain Assessment
 
-### 3.1 Authentication & Session Management
-- **Strengths:** Bcrypt hashing, dummy bcrypt compare against user enumeration on login, SHA-256 hashed session tokens in `user_sessions`, TOTP 2FA with server-side short-lived `mfaChallenges` map, random initial admin password generation on first boot, `createsuperuser` refuses silent overwrite without `--force-reset`.
+### 3.1 Authentication & Sessions
+- **Strengths:** bcrypt hashing, dummy bcrypt comparison on unknown usernames (`handler_auth.go:114-116`), rate limiting (`5` failures / `5m`), server-side MFA challenge tokens (no password embedded in HTML), constant-time CSRF/TOTP/OIDC state comparison, per-login SHA-256-hashed `user_sessions` with 30-day TTL, OIDC matching strictly on immutable `oidc_sub`.
 - **Weaknesses:**
-  - OIDC account linking via unverified `email`/`username` (**SEC-001**).
-  - No session expiration enforcement in `AuthenticateRequest` (`expires_at` column exists in `user_sessions` but is never checked) (**SEC-011**).
-  - Permanent API tokens (`users.auth_token`) are inserted into `user_sessions` on use, blurring revocable sessions and permanent tokens (**SEC-012**).
-  - `UpdateProfile` allows password/email changes without verifying the current password and without password length policy or revoking existing sessions (**SEC-013**).
-  - `ActivateTotp` accepts an attacker-supplied `secret` if `GET /api/profile/totp/` was not called first; `DeactivateTotp` requires no password/TOTP confirmation (**SEC-014**).
-  - `Logout` accepts `GET` requests (logout CSRF); `LoginPage` POST is CSRF-exempt (login CSRF) (**SEC-018**).
-  - `mfaChallenges` map is never pruned (unbounded memory growth) (**SEC-021**).
-  - `X-Forwarded-Proto` is trusted unconditionally when setting `Secure` cookie flags, and `internal/auth/sessions.go:getIP` unconditionally trusts `X-Forwarded-For`/`X-Real-IP` (**SEC-019**).
-  - `GenerateToken()` returns a hardcoded static fallback string on `rand.Read` failure (**SEC-022**).
+  - `SEC-NEW-06`: `AuthMiddleware` copies permanent `user.AuthToken` into `sessionid` cookie.
+  - `SEC-NEW-08`: Inconsistent `PAPERLESS_TRUSTED_PROXIES` enforcement across `handler_auth.go` and `internal/auth/sessions.go`.
+  - `SEC-NEW-09`: `DeactivateTotp` (`handler_auth.go:903`) requires no password or TOTP re-verification; `ActivateTotp` (`handler_auth.go:840`) has no rate limit on code verification; `GenerateRecoveryCodes` (`internal/auth/totp.go:121`) stores plaintext recovery codes in DB and ignores `rand.Read` error.
+  - `SEC-NEW-10`: `UsersHandler.Update` (`handler_users.go:346-378`) does not revoke `user_sessions` or rotate `auth_token` on password reset or `is_active = false`, and enforces no minimum password length on admin user create/update.
+  - Logout (`router.go:478`) accepts `GET /accounts/logout/` (minor logout CSRF).
 
-### 3.2 Authorization & Multi-User Isolation
-- **Strengths:** Most document CRUD handlers call `checkDocumentAccess(r, id)` and `filterAllowedDocuments`.
+### 3.2 Authorization & Object-Level Access Control
+- **Strengths:** `DocumentsHandler.List/Get/Update/Delete/Preview/Download/Thumb` enforce `owner_id` and `isVaultLockedFor(user)`. `ShareLinksHandler` checks document ownership. `UsersHandler` restricts non-superusers to viewing their own profile and blocks group listing/mutation. `ConfigHandler.Patch`, `WorkflowsHandler.Create/Update/Delete`, `SystemIntegrityCheck`, and `SystemBackup` require superuser.
 - **Weaknesses:**
-  - Cross-user vault bypass via global `IsUnlocked()` at 19 call sites (**SEC-003**).
-  - `handler_mail.go`: `GetAccount`, `GetRule`, `UpdateRule`, `DeleteRule`, and `ListProcessedMail` lack ownership checks; `CreateAccount`/`CreateRule` trust client-supplied `owner` (**SEC-006**).
-  - `handler_users.go`: `List`, `Get`, `ListGroups`, and `GetGroup` lack `requireSuperuser` (**SEC-015**).
-  - `handler_documents_bulk.go`: `BulkEdit` `set_permissions` lets non-superusers reassign `owner_id` to arbitrary users or `NULL` (**SEC-010**).
-  - `handler_documents.go`: `CheckDuplicate` (pHash branch) and `GetDuplicates` omit `owner_id` and `is_vault` filters (**SEC-016**).
-  - `handler_vault.go`: Any authenticated non-superuser can call `POST /api/vault/lock/` and lock the vault for everyone (**SEC-024**).
-  - `handler_websocket.go`: During `PENDING`/`STARTED` before a document exists, `ownerID` is `nil`, so task filenames/IDs broadcast to all connected users (**SEC-025**).
+  - `SEC-NEW-01`: `VaultManager.ChangeMasterPassword` skips `oldPassword` check when unlocked.
+  - `SEC-NEW-02`: `/api/scanners` and `/api/scan` lack `requireSuperuser`.
+  - `SEC-NEW-04`: `BulkEdit` `rotate`/`merge`/`reprocess` bypass vault lock check.
+  - `SEC-NEW-07`: `BulkEditObjects` allows non-superuser `set_permissions` on `owner_id IS NULL` records and lacks `requireSuperuser` on `custom_fields` deletion.
+  - `SEC-NEW-11`: `SearchHandler.Search` (`internal/api/handler_search.go:53-70`) loads **all users'** `document_embeddings` into RAM without filtering `d.owner_id`.
 
-### 3.3 API Security, CORS, CSRF & Web Security
-- **CORS prefix bypass** in `internal/api/router.go:53` (**SEC-008**).
-- **CSP weakness:** `script-src 'self' 'unsafe-inline' 'unsafe-eval'` (**SEC-017**).
-- **CSRF middleware logic flaw:** Non-empty invalid `Authorization` header bypasses CSRF check while `AuthMiddleware` falls through to `sessionid` cookie (**SEC-020**). Non-constant-time comparison on `csrftoken`.
-- **Unauthenticated `/metrics` endpoint** leaks document counts, vault counts, runtime/OS/memory metadata (**SEC-023**).
-- **DOM XSS in `/scan` page** via `innerHTML` interpolation of `t.result` and `err.message` (**SEC-009**).
+### 3.3 API & Web Security
+- **Strengths:** Security headers middleware (`nosniff`, `SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `COOP`, `CORP`), CORS rejects wildcard with credentials and exact-matches loopback hostnames, CSRF double-submit token enforced for cookie-authenticated mutations.
+- **Weaknesses:**
+  - `SEC-NEW-12`: `DocumentsHandler.Thumb` (`internal/api/handler_documents.go:1932`) sends `Cache-Control: public, max-age=86400` on private document thumbnails (should be `private, max-age=86400`).
+  - `SEC-NEW-13`: `Content-Security-Policy` (`internal/api/middleware.go:29`) permits `'unsafe-inline' 'unsafe-eval'` in `script-src`.
+  - `SEC-NEW-14`: `SystemStatus` (`internal/api/handler_system.go:54`) runs `PRAGMA quick_check` on every request for **any** authenticated user (DoS vector).
+  - `SEC-NEW-15`: `WebSocketHub.CheckOrigin` (`internal/api/handler_websocket.go:18-33`) ignores `PAPERLESS_CORS_ALLOWED_HOSTS` and `::1`; `BroadcastDocumentsDeleted` broadcasts globally to all users.
 
 ### 3.4 Document Processing & File Security
-- **Upload validation gap:** `PostDocument` accepts any file extension/MIME type without calling `consumer.ValidateAttachment` (**SEC-007**).
-- **Zip bomb / zlib decompression bomb:** `consumer/office.go:extractXMLText` and `consumer/parser.go:decompressStream` use unbounded `io.ReadAll` (**SEC-026**).
-- **ZIP Slip on BulkDownload:** `zw.Create(entryName)` uses `origName` and formatted storage path without rejecting `../` (**SEC-027**).
-- **Unbounded in-memory reads:** `PostDocumentWebhook` (`io.ReadAll`), `EmailDocuments` (`io.ReadAll`), `Metadata` (`os.ReadFile`), `OpenVaultDecryptedStream` (`os.ReadFile`) (**SEC-028**).
+- **Strengths:** `PostDocumentWebhook` validates size (35 MB), extension allowlist, double extensions, and magic bytes (`consumer.ValidateAttachment`). `office.go`/`parser.go` have bounded decompression. Vault files use AES-256-GCM with Argon2id + HKDF domain separation. `data/` uses `0700`.
+- **Weaknesses:**
+  - `SEC-NEW-16`: `PostDocument` (`internal/api/handler_documents.go:1318-1350`) checks extension/double extension but **skips magic-byte verification** and allows up to 500 MB. `PostDocumentWebhook` reads the entire upload into RAM via `io.ReadAll(file)` (up to 50 MB per concurrent request).
+  - `SEC-NEW-17`: `internal/crypto/encryption.go:29` (`DeriveKey`) uses single-round SHA-256 (weak if operator provides a low-entropy passphrase via `PAPERLESS_ENCRYPTION_KEY`); `OpenVaultDecryptedStream` (`encryption.go:467`) buffers entire vault files in RAM (`os.ReadFile`).
+  - `SEC-NEW-18`: `router.go:509` and `handler_share_links.go:397` use `strings.HasPrefix(filepath.Clean(target), cleanBase)` without trailing path separator.
+  - `SEC-NEW-19`: `router.go:488` exposes `/static/*` via `http.FileServer` (directory listing enabled).
 
-### 3.5 SSRF & External Integrations
-- **Incomplete SSRF blocklists** in `internal/scanner/escl.go` and `internal/workflow/engine.go` only block 3 exact hostnames (`169.254.169.254`, `metadata.google.internal`, `100.100.100.200`); bypassable via DNS resolution, IPv4-mapped IPv6, decimal/hex IPs, or private RFC1918/loopback ranges (**SEC-029**).
-- **Workflow Webhook exfiltrates vault document content** without checking `is_vault` (**SEC-030**).
-- **SMTP STARTTLS silent downgrade** in `internal/mail/smtp.go` when `UseTLS` is true on non-465 ports and server omits `STARTTLS` (**SEC-031**).
-
-### 3.6 Data Protection, Cryptography & Infrastructure
-- **Encryption key derivation:** `crypto.DeriveKey` uses bare SHA-256 without salt/HKDF; `DecryptString` silently passes through plaintext without `ENC:` prefix (**SEC-032**).
-- **Overly permissive directories:** `dataDir` (`0755`) and `BackupDir` (`0755`) should be `0700` (**SEC-033**).
-- **Incomplete backups:** Both automated snapshots (`backup/manager.go`) and `/api/system/backup/` omit required artifacts (`archive/`, `thumbnails/`, and automated backup omits all media files!) (**SEC-034** — also tracked in Backend Audit).
-- **Docker & CI:** Non-root user (`appuser:1000`), minimal Alpine runtime, multi-stage static build (`CGO_ENABLED=0`) — **strong**. However, `docker-compose.yml` uses placeholder `PAPERLESS_SECRET_KEY=change-this-to-a-secure-random-key` (handled by `config.go` fallback), exposes port `8000:8000` without TLS/reverse proxy, and `.github/workflows/docker.yml` disables `provenance: false` and `sbom: false` and has no security scan step (`govulncheck`, `trivy`, `gitleaks`) (**SEC-035**).
-
----
-
-## 4. Production Readiness Verdict
-
-**FAIL — Do Not Deploy for Highly Confidential Multi-User Workloads** until all CRITICAL and HIGH findings in [VULNERABILITY_REGISTER.md](file:///c:/Users/Bernas/Downloads/paperless-go-main/audit/VULNERABILITY_REGISTER.md) are remediated and independently verified with automated regression tests.
+### 3.5 Data Protection, Backups & Infrastructure
+- **Strengths:** Multi-stage Alpine Dockerfile runs as non-root `appuser` (UID 1000). CI runs `go vet`, `go test -race`, and Buildx provenance + SBOM. Backups use SQLite `VACUUM INTO` and include `originals/`, `archive/`, and `thumbnails/` with `0700` dir / `0600` temp zip.
+- **Weaknesses:**
+  - `SEC-NEW-20`: Automated (`internal/backup/manager.go`) and manual (`handler_documents.go:2741`) backups are stored/streamed **unencrypted** (containing `users.totp_secret`, `users.auth_token`, `mail_accounts`, and plaintext media if `EncryptionAtRest=false`).
+  - `SEC-NEW-21`: Untracked test artifacts `internal/api/data/.secret_key` and `internal/config/data/.secret_key` exist in the working tree.
+  - `SEC-NEW-22`: `docker-compose.yml` lacks `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, resource limits, and TLS reverse proxy; contains placeholder `PAPERLESS_SECRET_KEY`. CI lacks `govulncheck`, `gosec`, `gitleaks`, and `trivy`.

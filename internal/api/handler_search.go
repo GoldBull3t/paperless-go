@@ -60,16 +60,20 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 			qEmbs, err := h.consumer.GetAIProvider().Embed(ctx, []string{query})
 			if err == nil && len(qEmbs) > 0 {
 				qVec := qEmbs[0]
+				embConds := []string{"d.deleted_at IS NULL"}
+				var embArgs []interface{}
+				if h.isVaultLockedFor(user) {
+					embConds = append(embConds, "d.is_vault = 0")
+				}
+				if user != nil && !user.IsSuperuser {
+					embConds = append(embConds, "(d.owner_id IS NULL OR d.owner_id = ?)")
+					embArgs = append(embArgs, user.ID)
+				}
 				embRows, err := h.db.Query(`
 					SELECT de.document_id, de.embedding_json
 					FROM document_embeddings de
 					JOIN documents d ON d.id = de.document_id
-					WHERE d.deleted_at IS NULL` + func() string {
-					if h.isVaultLockedFor(user) {
-						return " AND d.is_vault = 0"
-					}
-					return ""
-				}())
+					WHERE `+strings.Join(embConds, " AND "), embArgs...)
 				if err == nil {
 					defer embRows.Close()
 					type scoredDoc struct {
@@ -582,17 +586,18 @@ func (h *SearchHandler) Autocomplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Terms from indexed document content (excluding locked vault docs)
+		// Terms from indexed document content (excluding locked vault docs, decompressing zstd blobs)
 		rowsContent, err := h.db.Query(fmt.Sprintf(`
 			SELECT content FROM documents
-			WHERE deleted_at IS NULL%s AND content LIKE ?%s LIMIT 5
-		`, vaultFilter, docOwnerFilter), docArgs...)
+			WHERE deleted_at IS NULL%s%s ORDER BY modified DESC LIMIT 50
+		`, vaultFilter, docOwnerFilter), docArgs[1:]...)
 		if err == nil {
 			defer rowsContent.Close()
 			lowerTerm := strings.ToLower(term)
 			for rowsContent.Next() {
-				var content string
-				if err := rowsContent.Scan(&content); err == nil {
+				var rawContent string
+				if err := rowsContent.Scan(&rawContent); err == nil {
+					content := compress.DecompressText(rawContent)
 					words := strings.Fields(content)
 					for _, word := range words {
 						cleanWord := strings.Trim(word, ".,;:!?\"'()[]{}<>")
@@ -603,6 +608,9 @@ func (h *SearchHandler) Autocomplete(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 					}
+				}
+				if len(suggestions) >= 15 {
+					break
 				}
 			}
 		}

@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -55,10 +56,61 @@ type ESCLClient struct {
 	httpClient *http.Client
 }
 
+func isUnsafeScannerIP(ip net.IP, allowLoopback bool) bool {
+	if ip == nil {
+		return true
+	}
+	return (!allowLoopback && ip.IsLoopback()) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func isBlockedMetadataHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "169.254.169.254" || h == "metadata.google.internal" || h == "100.100.100.200"
+}
+
 func NewESCLClient() *ESCLClient {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid scanner address %q: %w", addr, err)
+			}
+			if isBlockedMetadataHost(host) {
+				return nil, fmt.Errorf("blocked metadata host %q", host)
+			}
+			allowLoopback := os.Getenv("PAPERLESS_ESCL_ALLOW_LOOPBACK") == "true"
+			if ip := net.ParseIP(host); ip != nil {
+				if isUnsafeScannerIP(ip, allowLoopback) {
+					return nil, fmt.Errorf("blocked unsafe scanner IP %q", host)
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("failed resolving scanner host %q: %w", host, err)
+			}
+			for _, ipAddr := range ips {
+				if isUnsafeScannerIP(ipAddr.IP, allowLoopback) {
+					return nil, fmt.Errorf("blocked unsafe resolved scanner IP %s for host %q", ipAddr.IP.String(), host)
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
 	return &ESCLClient{
 		httpClient: &http.Client{
-			Timeout: 90 * time.Second,
+			Timeout:   90 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return fmt.Errorf("stopped after 3 redirects")
+				}
+				if _, err := CleanBaseURL(req.URL.String()); err != nil {
+					return fmt.Errorf("blocked unsafe redirect target: %w", err)
+				}
+				return nil
+			},
 		},
 	}
 }
@@ -84,15 +136,17 @@ func CleanBaseURL(rawURL string) (string, error) {
 		return "", fmt.Errorf("invalid host in URL %q", rawURL)
 	}
 	hostLower := strings.ToLower(u.Hostname())
-	if hostLower == "169.254.169.254" || hostLower == "metadata.google.internal" || hostLower == "100.100.100.200" {
+	if isBlockedMetadataHost(hostLower) {
 		return "", fmt.Errorf("blocked metadata host %q", hostLower)
 	}
-	// Resolve hostnames and block loopback/link-local/unspecified/multicast IPs against SSRF (LAN private IPs allowed for network scanners)
+	// Block unsafe literal IPs immediately; DNS hostnames are also resolved and pinned at dial time in DialContext.
 	allowLoopback := os.Getenv("PAPERLESS_ESCL_ALLOW_LOOPBACK") == "true"
 	if ip := net.ParseIP(hostLower); ip != nil {
-		if (!allowLoopback && ip.IsLoopback()) || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		if isUnsafeScannerIP(ip, allowLoopback) {
 			return "", fmt.Errorf("blocked unsafe scanner IP %q", hostLower)
 		}
+	} else if !allowLoopback && (hostLower == "localhost" || strings.HasSuffix(hostLower, ".localhost")) {
+		return "", fmt.Errorf("blocked unsafe scanner host %q", hostLower)
 	}
 
 	base := fmt.Sprintf("%s://%s", u.Scheme, u.Host)

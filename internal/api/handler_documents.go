@@ -1412,6 +1412,36 @@ func (h *DocumentsHandler) PostDocument(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Verify magic bytes for binary document formats before enqueuing
+	if ext == ".pdf" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".docx" || ext == ".xlsx" {
+		hdr := make([]byte, 8)
+		if fChk, err := os.Open(tmpPath); err == nil {
+			n, _ := io.ReadFull(fChk, hdr)
+			_ = fChk.Close()
+			hdr = hdr[:n]
+			validSig := true
+			switch ext {
+			case ".pdf":
+				validSig = bytes.HasPrefix(hdr, []byte("%PDF"))
+			case ".png":
+				validSig = bytes.HasPrefix(hdr, []byte("\x89PNG\r\n\x1a\n"))
+			case ".jpg", ".jpeg":
+				validSig = bytes.HasPrefix(hdr, []byte("\xff\xd8\xff"))
+			case ".docx", ".xlsx":
+				validSig = bytes.HasPrefix(hdr, []byte("PK\x03\x04"))
+			}
+			if !validSig {
+				_ = os.Remove(tmpPath)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"detail": fmt.Sprintf("File signature mismatch for extension %q.", ext),
+				})
+				return
+			}
+		}
+	}
+
 	// Pre-upload deduplication check if requested by client
 	if r.URL.Query().Get("check_duplicate") == "true" {
 		chk, err := consumer.CalculateChecksum(tmpPath)
@@ -1929,7 +1959,7 @@ func (h *DocumentsHandler) Thumb(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, thumbPath)
 }
 

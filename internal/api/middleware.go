@@ -32,11 +32,17 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// isSecureRequest returns true when the request arrived over TLS directly,
+// or over HTTPS via a reverse proxy explicitly trusted via PAPERLESS_TRUSTED_PROXIES.
+func isSecureRequest(r *http.Request) bool {
+	return r.TLS != nil || (os.Getenv("PAPERLESS_TRUSTED_PROXIES") != "" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
 // AuthMiddleware authenticates requests via Token header or sessionid cookie
 func AuthMiddleware(authSvc *auth.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			isSecure := r.TLS != nil || (os.Getenv("PAPERLESS_TRUSTED_PROXIES") != "" && r.Header.Get("X-Forwarded-Proto") == "https")
+			isSecure := isSecureRequest(r)
 
 			// Ensure CSRF cookie exists (Angular reads csrftoken cookie to set X-CSRFToken header)
 			if _, err := r.Cookie("csrftoken"); err != nil {
@@ -55,17 +61,6 @@ func AuthMiddleware(authSvc *auth.Service) func(http.Handler) http.Handler {
 				authMethod := "token"
 				if r.Header.Get("Authorization") == "" {
 					authMethod = "cookie"
-				}
-
-				if _, err := r.Cookie("sessionid"); err != nil && user.AuthToken != nil {
-					http.SetCookie(w, &http.Cookie{
-						Name:     "sessionid",
-						Value:    *user.AuthToken,
-						Path:     "/",
-						HttpOnly: true,
-						Secure:   isSecure,
-						SameSite: http.SameSiteLaxMode,
-					})
 				}
 
 				ctx := context.WithValue(r.Context(), UserContextKey, user)

@@ -18,9 +18,12 @@ import (
 )
 
 var (
-	startTime      = time.Now()
-	requestCounter uint64
-	requestMu      sync.Mutex
+	startTime            = time.Now()
+	requestCounter       uint64
+	requestMu            sync.Mutex
+	quickCheckMu         sync.Mutex
+	quickCheckCachedVal  = "ok"
+	quickCheckLastRunAt  time.Time
 )
 
 // IncrementRequestCount counts incoming HTTP requests for metrics
@@ -50,10 +53,19 @@ func (h *SystemHandler) SystemStatus(w http.ResponseWriter, r *http.Request) {
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM correspondents").Scan(&corrCount)
 	_ = h.db.QueryRow("SELECT COUNT(*) FROM document_types").Scan(&typeCount)
 
-	var integrity string
-	_ = h.db.QueryRow("PRAGMA quick_check").Scan(&integrity)
-	if integrity == "" {
-		integrity = "ok"
+	// Avoid running PRAGMA quick_check on every request (cache for 5 minutes and restrict execution to superusers)
+	integrity := "skipped"
+	if user := GetUserFromContext(r.Context()); user == nil || user.IsSuperuser {
+		quickCheckMu.Lock()
+		if time.Since(quickCheckLastRunAt) >= 5*time.Minute {
+			var res string
+			if err := h.db.QueryRow("PRAGMA quick_check").Scan(&res); err == nil && res != "" {
+				quickCheckCachedVal = res
+			}
+			quickCheckLastRunAt = time.Now()
+		}
+		integrity = quickCheckCachedVal
+		quickCheckMu.Unlock()
 	}
 
 	uptimeSec := int(time.Since(startTime).Seconds())

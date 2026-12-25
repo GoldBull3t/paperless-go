@@ -1,24 +1,35 @@
 # Security Remediation Roadmap — `paperless-go`
 
-## Sprint 1 (Immediate — P0 Blockers, 1–3 days)
-1. **Fix OIDC Account Takeover (`SEC-001`):** Match existing users only by `oidc_sub` (or explicit admin-verified linking). Enforce `cfg.OIDCAutoCreate`.
-2. **Fix Vault Leakage in Search & Autocomplete (`SEC-002`):** Add `is_vault = 0` guard when `!h.vm.IsUnlockedForUser(user.ID)` in `Search`, semantic vector search, and `Autocomplete`.
-3. **Fix Cross-User Vault Isolation (`SEC-003`):** Replace all 19 global `h.vm.IsUnlocked()` calls with `IsUnlockedForUser(user.ID)`. Set `unlockedUserID` in `Setup`, `Recover`, and `RotateVaultKey`. Restrict `Lock` to unlock owner or superuser (`SEC-024`).
-4. **Fix Vault Rate-Limit Bypass (`SEC-004`):** Strip port via `net.SplitHostPort` and honor `PAPERLESS_TRUSTED_PROXIES`. Add rate limits to `ChangePassword` and `RotateKey`.
-5. **Fix Vault Key Rotation & Toggle Integrity (`SEC-005`, `BE-002`, `BE-003`):** Check encryption errors before shredding or committing DB; re-wrap `recovery_wrapped_key_hex` with `newVMEK`; shred pre-existing thumbnails when moving docs to vault.
+**Target:** Commit `f6cd0a8`  
+**Objective:** Close all open HIGH and MEDIUM vulnerabilities prior to handling highly confidential production documents.
 
-## Sprint 2 (High Severity — P1, 1 week)
-6. **Enforce Mail & User Authorization (`SEC-006`, `SEC-015`):** Add ownership checks to `GetAccount`, `GetRule`, `UpdateRule`, `DeleteRule`, `ListProcessedMail`. Override client-supplied `owner_id`. Require superuser for `UsersHandler.List/Get` and `Groups`.
-7. **Fix Upload & Preview XSS (`SEC-007`, `SEC-009`):** Call `ValidateAttachment` in `PostDocument`. Serve dangerous MIME types as `attachment` in `Preview` and `PublicAccess`. Fix `innerHTML` XSS in `handler_scan.go` (and remove duplicate `</script>` tag).
-8. **Fix CORS & CSRF Flaws (`SEC-008`, `SEC-018`, `SEC-020`):** Parse origin URL for exact host match; prevent cookie fallback when `Authorization` header is present; use `subtle.ConstantTimeCompare`; require POST+CSRF on logout.
-9. **Harden Session & MFA Lifecycle (`SEC-011`, `SEC-012`, `SEC-013`, `SEC-014`, `SEC-021`, `SEC-022`):** Enforce `expires_at` TTL on `user_sessions`; separate API tokens from sessions; require current password on profile password/MFA changes; enforce pending setup secret on `ActivateTotp`; prune `mfaChallenges`; fail closed on CSPRNG errors.
-10. **Fix `BulkEdit` `set_permissions` & Duplicate Metadata Leaks (`SEC-010`, `SEC-016`):** Restrict owner reassignment; filter `CheckDuplicate` (pHash) and `GetDuplicates` by owner and vault state.
+## Sprint 1 — Immediate Blockers (HIGH, 1–2 days)
+1. **`SEC-NEW-01` (`internal/vault/vault.go:462-477`):** Always verify `oldPassword` via Argon2id + constant-time verifier comparison in `ChangeMasterPassword`, regardless of lock state.
+2. **`SEC-NEW-02` (`internal/scanner/escl.go`, `internal/api/handler_scan.go`):**
+   - Mirror `internal/workflow/engine.go:513-532` by using a custom `DialContext` that resolves DNS and blocks loopback (unless `PAPERLESS_ESCL_ALLOW_LOOPBACK=true`), link-local, unspecified, and multicast IPs at dial time.
+   - Add `CheckRedirect` returning `http.ErrUseLastResponse` or re-validating redirect target.
+   - Add `requireSuperuser(w, r)` on `AddScanner`, `DeleteScanner`, `TestScanner`, and `TriggerScan`.
+3. **`SEC-NEW-03` (`internal/vault/vault.go:633-702`):** Convert `RotateVaultKeyWithRecovery` to two-phase atomic sidecar rotation (write all new ciphertext files -> commit DB -> rename into place -> shred old files).
+4. **`SEC-NEW-04` (`handler_documents_bulk.go`, `handler_documents_pdf.go`):**
+   - Enforce `hasLockedVaultDoc` and `withDecryptedPDFFile` on `BulkEdit` (`rotate`, `merge`, `reprocess`).
+   - Move all file/PDF/OCR I/O **outside** `db.WithTx`.
+   - Decrypt **all** source PDFs (`srcPath` #2..N) in `DocumentsHandler.Merge`.
 
-## Sprint 3 (Defense-in-Depth — P2, 1–2 weeks)
-11. **SSRF Dialer Control Hook (`SEC-029`, `SEC-030`):** Reject loopback, link-local, metadata, and RFC1918 targets after DNS resolution in `escl.go` and `workflow/engine.go`. Never send vault document content to webhooks.
-12. **File Processing Hardening (`SEC-026`, `SEC-027`, `SEC-028`):** Bound decompression (`io.LimitReader`), sanitize ZIP entry names in `BulkDownload`, and stream uploads/emails/vault decryption (`PPLX:VAULT:2`).
-13. **SMTP & Proxy Hardening (`SEC-019`, `SEC-031`, `SEC-023`, `SEC-033`):** Fail closed if `STARTTLS` missing when `UseTLS=true`; gate `X-Forwarded-*` on `TrustedProxies`; authenticate `/metrics`; chmod `data/` and `backups/` to `0700`.
-14. **Complete Backup Coverage (`BE-001`):** Back up `paperless.db`, `originals/`, `archive/`, `thumbnails/`, and `.secret_key` (encrypted) with verified restore test.
+## Sprint 2 — Auth, Session & API Hardening (MEDIUM, 2–3 days)
+5. **`SEC-NEW-05` (`handler_mail.go`):** Fail closed (HTTP 500) if `crypto.EncryptString` fails — never store plaintext secrets.
+6. **`SEC-NEW-06` (`middleware.go`):** Stop writing `*user.AuthToken` into `sessionid` cookie.
+7. **`SEC-NEW-07` (`handler_bulk.go`):** Require superuser for `custom_fields` bulk deletion; fix `custom_field_id` → `field_id`; disallow non-superusers from reassigning `owner_id IS NULL` objects to others.
+8. **`SEC-NEW-08` (`handler_auth.go`, `internal/auth/sessions.go`, `router.go`):** Create a single shared `isTrustedProxy(r)` / `isSecureRequest(r)` / `clientIP(r)` helper honoring `PAPERLESS_TRUSTED_PROXIES`. Remove unconditional `middleware.RealIP`.
+9. **`SEC-NEW-09` (`handler_auth.go`, `internal/auth/totp.go`):** Require current password or valid TOTP for `DeactivateTotp`; rate-limit `ActivateTotp`; hash recovery codes with SHA-256 + salt (or bcrypt); check `rand.Read` error.
+10. **`SEC-NEW-10` (`handler_users.go`):** Revoke `user_sessions` and rotate `auth_token` on password reset or `is_active = false`; enforce minimum password length (≥8).
+11. **`SEC-NEW-11` (`handler_search.go`):** Add `owner_id` filter to the `document_embeddings` SQL query.
+12. **`SEC-NEW-12` (`handler_documents.go:1932`):** Change thumbnail header to `Cache-Control: private, max-age=86400`.
+13. **`SEC-NEW-14` (`handler_system.go:54`):** Remove `PRAGMA quick_check` from `/api/system/status/` (or cache result for ≥5 min / restrict to superuser).
+14. **`SEC-NEW-20` (`internal/backup/manager.go`, `handler_documents.go`):** Add optional AES-256-GCM encrypted backup output (`age` or passphrase-wrapped archive) and document key custody.
 
-## Sprint 4 (Hardening & CI — P3, ongoing)
-15. Add PKCE + ID token verification (`SEC-036`), hash recovery codes (`SEC-037`), tighten CSP (`SEC-017`), upgrade `DeriveKey` (`SEC-032`), enable CI `govulncheck`, `gitleaks`, `trivy`, SBOM, and provenance (`SEC-035`).
+## Sprint 3 — Defense-in-Depth & DevSecOps (LOW, 2–4 days)
+15. **`SEC-NEW-13`:** Tighten CSP (remove `'unsafe-eval'`/`'unsafe-inline'` where Angular permits; add nonces to Go HTML portals).
+16. **`SEC-NEW-15`:** Sync WS `CheckOrigin` with CORS config; scope `BroadcastDocumentsDeleted` by owner.
+17. **`SEC-NEW-16` / `SEC-NEW-17`:** Call `consumer.ValidateAttachment` (or magic-byte validator) in `PostDocument`; stream webhook uploads to temp file; add `PPLX:VAULT:2` chunked streaming; upgrade `DeriveKey` to HKDF/Argon2id when secret is not 64-char hex.
+18. **`SEC-NEW-18` / `SEC-NEW-19` / `SEC-NEW-23`:** Add trailing `os.PathSeparator` to prefix checks; disable directory listing on `/static/*`; restrict logout to `POST` with CSRF.
+19. **`SEC-NEW-21` / `SEC-NEW-22`:** Delete untracked `.secret_key` files and fix tests to use `t.TempDir()`. Add `govulncheck`, `gosec`, `gitleaks`, and `trivy` jobs to `.github/workflows/docker.yml`. Harden `docker-compose.yml`.

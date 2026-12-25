@@ -1,24 +1,23 @@
 # Functional Coverage Matrix — `paperless-go`
 
-| Workflow Area | Backend Endpoint / Package | Existing Go Tests | Audit Findings | Status |
-| :--- | :--- | :---: | :--- | :---: |
-| Upload & Ingestion | `PostDocument`, `consumer`, `watcher` | Partial (`api_test`, `consumer_test`) | Missing upload MIME validation (`SEC-007`); queue backpressure (`BUG-019`) | ⚠️ Gaps |
-| Mobile Webhook Ingest | `PostDocumentWebhook` | Yes (`handler_webhook_test`) | `io.ReadAll` OOM risk (`SEC-028`); `owner_id=NULL` | ⚠️ Gaps |
-| OCR & Office Extraction | `parser.go`, `office.go` | Partial (`office_test`) | Decompression bombs (`SEC-026`) | ⚠️ Gaps |
-| Barcode & Patch-T Split | `internal/barcode`, `barcode_splitter.go` | Yes | Clean | ✅ Good |
-| Preview / Download / Thumb | `Preview`, `Download`, `Thumb` | Yes | Cross-user vault bypass (`SEC-003`); inline XSS (`SEC-007`) | ❌ Blockers |
-| Metadata Edit & Custom Fields | `Update`, `handler_tags`, `correspondents`, `document_types`, `storage_paths` | Yes | `Tags.Get` count mismatch (`BUG-013`) | ✅ Good |
-| PDF Rotate / Merge / Edit / Decrypt | `handler_documents_pdf.go` | Partial | Corrupts `zstd:` (`BUG-003`); fails on encrypted/vault (`BUG-007`) | ❌ Blockers |
-| Bulk Operations | `handler_documents_bulk.go` | Partial | **Data loss in `merge` (`BUG-001`)**; fake stubs (`BUG-005`); `set_permissions` (`SEC-010`) | ❌ Blockers |
-| Trash & Restore | `handler_documents_trash.go` | Yes | Missing vault lock guard (`BUG-016`) | ⚠️ Gaps |
-| Search & Autocomplete | `handler_search.go`, `fts.go` | Yes | **Vault leak (`SEC-002`)**; UTF-8 truncation (`BUG-009`); `zstd:` `LIKE` (`BUG-010`) | ❌ Blockers |
-| Duplicate Detection | `CheckDuplicate`, `GetDuplicates`, `phash` | Yes | Missing owner & vault filter (`SEC-016`) | ⚠️ Gaps |
-| Auth / Sessions / 2FA | `handler_auth.go`, `internal/auth` | Yes | No session TTL (`SEC-011`); MFA/profile guards (`SEC-013`, `SEC-014`) | ❌ Blockers |
-| OIDC / SSO | `handler_auth.go`, `internal/oidc` | Partial (`ai_oidc_test`) | **Account takeover (`SEC-001`)**; no PKCE (`SEC-036`) | ❌ Blockers |
-| Cryptographic Vault | `handler_vault.go`, `internal/vault` | Yes (`vault_test`, `vault_duplicate_test`) | Rate-limit bypass (`SEC-004`); broken rotation recovery (`BUG-004`); global `IsUnlocked` (`SEC-003`) | ❌ Blockers |
-| Mail (IMAPS / OAuth2 / SMTP) | `handler_mail.go`, `mail_fetcher.go`, `smtp.go` | Partial | **IDOR (`SEC-006`)**; STARTTLS downgrade (`SEC-031`) | ❌ Blockers |
-| Workflows & Webhooks | `handler_workflows.go`, `internal/workflow` | Yes | SSRF (`SEC-029`); vault exfil (`SEC-030`); stale FTS title (`BUG-011`) | ❌ Blockers |
-| eSCL Network Scanner | `handler_scan.go`, `internal/scanner` | Yes | Stray JS text (`BUG-002`); DOM XSS (`SEC-009`); SSRF (`SEC-029`) | ❌ Blockers |
-| Share Links & Bundles | `handler_share_links.go` | Yes | Inline active MIME XSS (`SEC-007`) | ⚠️ Gaps |
-| Backups & Restore | `backup/manager.go`, `SystemBackup` | Partial (`integrity_backup_test`) | **Missing media files (`BUG-006`, `BUG-017`)** | ❌ Blockers |
-| UI (Angular SPA v3.3.2) | `web/static/frontend/` | Minimal (`ui_pages_test`) | **No Playwright E2E coverage** | ⚠️ Gaps |
+**Last Updated:** 2026-12-25 (Commit `f6cd0a8`)  
+**Automated Suite:** 21/21 Go packages passing (`go test -count=1 ./...`), 53 test files.
+
+| Workflow / Area | Automated Unit/API Tests | Live Browser E2E | Known Gaps / Bugs |
+| :--- | :---: | :---: | :--- |
+| Document upload / consume | ✅ `consumer`, `api` | ❌ Missing | `PostDocument` skips magic-byte check (`SEC-NEW-16`) |
+| Document list / filter / sort | ✅ `api` | ❌ Missing | `allIDs` caps at 10,000 but still scans per page (`BE-NEW-06`) |
+| Full-text search (FTS5 / BM25) | ✅ `search`, `api` | ❌ Missing | `Autocomplete` ignores zstd (`BUG-NEW-04`); semantic search missing owner filter (`SEC-NEW-11`) |
+| PDF ops (`rotate`, `merge`, `edit_pdf`, `remove_password`) | 🟡 Partial | ❌ Missing | `BUG-NEW-03`, `BUG-NEW-05`, `BUG-NEW-06`, `BUG-NEW-08` |
+| Trash restore / permanent delete | ✅ `api` | ❌ Missing | Orphan child tables check (`BUG-NEW-07`) |
+| Bulk edit objects (tags/corr/type/path/fields) | 🟡 Partial | ❌ Missing | Custom field delete crashes (`BUG-NEW-02`); permission hijack (`SEC-NEW-07`) |
+| Auth / Sessions / TOTP / OIDC | ✅ `auth`, `oidc`, `api` | ❌ Missing | `SEC-NEW-06`, `SEC-NEW-08`, `SEC-NEW-09`, `SEC-NEW-10` |
+| Cryptographic Vault | ✅ `vault`, `api` | ❌ Missing | `SEC-NEW-01` (change pwd bypass), `BUG-NEW-01` (non-atomic rotation) |
+| Mail accounts & rules (IMAPS/OAuth2) | ✅ `mail`, `consumer`, `api` | ❌ Missing | Plaintext fallback on encrypt error (`SEC-NEW-05`) |
+| eSCL Network Scanner | ✅ `scanner`, `api` | ❌ Missing | SSRF bypass & missing superuser check (`SEC-NEW-02`) |
+| Share links & bundles | ✅ `api` | ❌ Missing | Clipboard fallback (`BUG-NEW-09`) |
+| Backups (automated & manual) | ✅ `backup`, `api` | ❌ Missing | Unencrypted backups (`SEC-NEW-20`); no live restore drill |
+| AI / RAG / Metadata extraction | ✅ `ai`, `api` | ❌ Missing | Prompt injection hardening untested |
+| Workflows / Triggers / Actions | ✅ `workflow`, `api` | ❌ Missing | Private RFC1918 webhook review |
+| Barcodes & Patch-T splitting | ✅ `barcode`, `consumer` | ❌ Missing | Needs large batch PDF test |
+| WebSockets | 🟡 Partial | ❌ Missing | Origin check parity (`SEC-NEW-15`) |

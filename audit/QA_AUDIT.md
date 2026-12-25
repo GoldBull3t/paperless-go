@@ -1,37 +1,26 @@
 # QA & Reliability Audit Report — `paperless-go`
 
 **Audit Date:** 2026-12-25  
-**Target:** `paperless-go` (Commit `8382be9`)  
-**Automated Test Baseline:** `go vet ./...` (0 issues), `go test -count=1 ./...` (**21/21 packages passing in ~19s**).
+**Target:** Commit `f6cd0a8`  
+**Test Execution:** `go test -count=1 ./...` — **21/21 packages passing** (18s on `go1.27.2 windows/amd64`); `go vet ./...` — Exit 0.  
+**Test Inventory:** 53 `*_test.go` files across `internal/`.
 
 ---
 
 ## 1. Executive Summary
 
-Although all existing Go unit/integration tests pass, manual code inspection uncovered **multiple confirmed functional defects, silent data-loss bugs, and broken UI/backend contracts** that existing tests did not catch.
+The automated Go test suite is healthy and fast (21/21 packages pass, covering API, auth, vault, backup, consumer, crypto, DB, exporter, mail, OIDC, queue, scanner, search, workflow). **However, our independent code-level QA review uncovered confirmed functional bugs and reliability defects** that are NOT caught by the current tests:
 
-| Severity | Confirmed Bugs | Potential Issues | Total |
-| :--- | :---: | :---: | :---: |
-| **CRITICAL** | 1 | 0 | 1 |
-| **HIGH** | 6 | 1 | 7 |
-| **MEDIUM** | 6 | 2 | 8 |
-| **LOW** | 3 | 0 | 3 |
-| **Total** | **16** | **3** | **19** |
+1. **CRITICAL/HIGH Data-Integrity Bug (`BUG-NEW-01`):** `VaultManager.RotateVaultKeyWithRecovery` (`internal/vault/vault.go:633-702`) mutates encrypted document files on disk before updating `vault_config`. A mid-rotation error leaves the vault in an irrecoverably mixed-key state.
+2. **HIGH Functional Bug (`BUG-NEW-02`):** `BulkEditObjects` custom field deletion (`internal/api/handler_bulk.go:157`) references non-existent column `custom_field_id` instead of `field_id` — guaranteed 500 error & rollback every time.
+3. **HIGH Functional Bug (`BUG-NEW-03`):** `DocumentsHandler.Merge` (`internal/api/handler_documents_pdf.go:220-231`) only decrypts `targetPath` and passes encrypted `srcPath` (#2..N) straight into `pdfcpu`, causing merge failures on encrypted/vault source documents. `BulkEdit` `rotate`/`merge`/`reprocess` ignore encryption/vault altogether.
+4. **MEDIUM Functional Bug (`BUG-NEW-04`):** `SearchHandler.Autocomplete` (`internal/api/handler_search.go:591-615`) scans zstd-compressed `documents.content` without calling `compress.DecompressText`, breaking content-based autocomplete.
+5. **MEDIUM Reliability Bug (`BUG-NEW-05`):** `BulkEdit` runs heavy PDF rotation/merge/OCR/thumbnail generation inside `db.WithTx` (`internal/api/handler_documents_bulk.go:404-520`), starving concurrent readers/writers with SQLite write-lock contention.
+6. **MEDIUM Functional Bug (`BUG-NEW-06`):** `Rotate`, `EditPDF`, and `RemovePassword` (`internal/api/handler_documents_pdf.go:150-415`) swallow errors and always return HTTP 200 `{"result": "OK"}` — users receive false success notifications even when a password is wrong or PDF processing fails!
+7. **MEDIUM Hygiene Bug (`BUG-NEW-07`):** Running package tests leaves untracked `internal/api/data/.secret_key` and `internal/config/data/.secret_key` files inside the source tree.
 
-### Most Critical Production Blockers
-1. **`BUG-001` (CRITICAL):** `BulkEdit` `merge` does **not** actually merge PDFs yet soft-deletes secondary documents when `delete_originals: true`, silently losing user documents while returning `"OK"`.
-2. **`BUG-002` (HIGH):** `handler_scan.go:760-767` has orphaned JavaScript code outside `<script>` tags, rendering raw JS text visibly at the bottom of the `/scan` portal.
-3. **`BUG-003` (HIGH):** `DocumentsHandler.Merge` concatenates `zstd:`-compressed blobs directly in SQL (`content || '\n\n' || ?`), corrupting document text, and soft-deletes originals even if `MergePDFs` fails.
-4. **`BUG-004` (HIGH):** `VaultManager.RotateVaultKey()` fails to re-wrap `recovery_wrapped_key_hex` with the new VMEK and ignores encryption errors, breaking emergency recovery after rotation.
-5. **`BUG-005` (HIGH):** `BulkEdit` `rotate`, `delete_pages`, `edit_pdf`, and `remove_password` are stubbed no-ops that only update `modified` timestamp and return HTTP 200 `"OK"`.
-6. **`BUG-006` (HIGH):** Automated scheduled backups (`backup/manager.go`) save only `paperless.db` and omit all document files (`originals/`, `archive/`, `thumbnails/`).
-7. **`BUG-007` (HIGH):** PDF operations (`Rotate`, `Merge`, `EditPDF`, `RemovePassword`) do not decrypt/re-encrypt files when `PAPERLESS_ENCRYPTION_AT_REST=true` or `is_vault=1`, silently failing while reporting `"OK"`.
-
----
-
-## 2. Testing Gaps Identified
-- **No `-race` execution on Windows host** (`CGO_ENABLED=0` / no C compiler). Enable `-race` in Linux CI.
-- **No E2E Playwright tests** exercising the official Angular SPA against the Go backend (`web/static/frontend/`).
-- **No backup-and-restore integration test** verifying media files + DB + encryption keys together.
-- **No failure-injection tests** for `SQLITE_BUSY` contention, disk full, worker crash mid-OCR, or corrupted PDF/ZIP inputs.
-- **No multi-user vault isolation tests** covering `Setup()`, `Recover()`, `RotateVaultKey()`, `BulkDownload`, and `Search`.
+## 2. Missing Coverage Areas
+- No **Playwright** end-to-end browser tests verifying Angular UI + Go API + custom Go portals (`/vault`, `/scan`, `/accounts/login/`, `/share/{slug}`).
+- No **live backup-and-restore drill** on a clean instance verifying DB integrity + decrypted file checksums.
+- No **failure-injection tests** (mid-rotation I/O failure, disk full, worker crash during OCR/consume, corrupted PDF uploads).
+- No **load/benchmark tests** with 10,000+ documents (FTS5, BM25, `allIDs`, hybrid vector search).

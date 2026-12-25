@@ -173,7 +173,7 @@ func (h *AuthHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 	sessionToken := auth.GenerateToken(40)
 	_ = h.authSvc.CreateSession(id, sessionToken, r)
 
-	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	isSecure := isSecureRequest(r)
 
 	// Set isolated per-login sessionid cookie for browser compatibility
 	http.SetCookie(w, &http.Cookie{
@@ -352,7 +352,7 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 			maxAge = 30 * 24 * 3600 // 30 days
 		}
 
-		isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+		isSecure := isSecureRequest(r)
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     "sessionid",
@@ -704,7 +704,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("sessionid"); err == nil && c.Value != "" {
 		_, _ = h.db.Exec("DELETE FROM user_sessions WHERE token_hash = ?", auth.HashToken(c.Value))
 	}
-	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	isSecure := isSecureRequest(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "sessionid",
 		Value:    "",
@@ -858,7 +858,20 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 	}
 	payload.Secret = expectedSecret
 
+	clientIP := h.getClientIP(r)
+	totpKey := "totp:" + clientIP
+	if allowed, remaining := h.rateLimiter.Allow(totpKey); !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"detail":  fmt.Sprintf("Too many verification attempts. Please wait %d seconds.", int(remaining.Seconds())),
+		})
+		return
+	}
+
 	if !auth.VerifyCode(payload.Secret, payload.Code) {
+		h.rateLimiter.RecordFailure(totpKey)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -867,6 +880,7 @@ func (h *AuthHandler) ActivateTotp(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	h.rateLimiter.Reset(totpKey)
 	if hasPending {
 		h.mu.Lock()
 		delete(h.pendingTOTP, userID)
@@ -1046,7 +1060,7 @@ func (h *AuthHandler) OIDCLogin(w http.ResponseWriter, r *http.Request) {
 	next := cleanNextURL(r.URL.Query().Get("next"))
 
 	stateValue := fmt.Sprintf("%s:%s", state, next)
-	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	isSecure := isSecureRequest(r)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     "oidc_state",
@@ -1098,7 +1112,7 @@ func (h *AuthHandler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	isSecure := isSecureRequest(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "oidc_state",
 		Value:    "",

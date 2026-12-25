@@ -51,25 +51,27 @@ func (h *BulkObjectsHandler) BulkEditObjects(w http.ResponseWriter, r *http.Requ
 			if targetTable != "" {
 				for _, id := range input.Objects {
 					if input.Owner != nil {
-						var res sql.Result
-						var err error
 						if user != nil && !user.IsSuperuser {
-							if *input.Owner <= 0 {
-								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)", targetTable), id, user.ID)
-							} else {
-								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)", targetTable), *input.Owner, id, user.ID)
+							// Non-superusers may only assign ownership to themselves on objects they already own
+							if *input.Owner <= 0 || *input.Owner != user.ID {
+								return fmt.Errorf("forbidden: only superusers can reassign ownership to other users or clear ownership")
 							}
+							res, err := tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ? AND owner_id = ?", targetTable), *input.Owner, id, user.ID)
+							if err != nil {
+								return fmt.Errorf("failed to update owner for %s ID %d: %w", targetTable, id, err)
+							}
+							_ = res
+							continue
+						}
+						var err error
+						if *input.Owner <= 0 {
+							_, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ?", targetTable), id)
 						} else {
-							if *input.Owner <= 0 {
-								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = NULL WHERE id = ?", targetTable), id)
-							} else {
-								res, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ?", targetTable), *input.Owner, id)
-							}
+							_, err = tx.ExecContext(r.Context(), fmt.Sprintf("UPDATE %s SET owner_id = ? WHERE id = ?", targetTable), *input.Owner, id)
 						}
 						if err != nil {
 							return fmt.Errorf("failed to update owner for %s ID %d: %w", targetTable, id, err)
 						}
-						_ = res
 					}
 				}
 			}
@@ -160,11 +162,14 @@ func (h *BulkObjectsHandler) BulkEditObjects(w http.ResponseWriter, r *http.Requ
 					}
 				}
 			case "custom_fields":
+				if user != nil && !user.IsSuperuser {
+					return fmt.Errorf("forbidden: only superusers can delete custom fields")
+				}
 				for _, id := range input.Objects {
 					if _, err := tx.ExecContext(r.Context(), "DELETE FROM custom_fields WHERE id = ?", id); err != nil {
 						return fmt.Errorf("failed to delete custom_field %d: %w", id, err)
 					}
-					if _, err := tx.ExecContext(r.Context(), "DELETE FROM document_custom_fields WHERE custom_field_id = ?", id); err != nil {
+					if _, err := tx.ExecContext(r.Context(), "DELETE FROM document_custom_fields WHERE field_id = ?", id); err != nil {
 						return fmt.Errorf("failed to remove document relations for custom_field %d: %w", id, err)
 					}
 				}
@@ -175,7 +180,11 @@ func (h *BulkObjectsHandler) BulkEditObjects(w http.ResponseWriter, r *http.Requ
 
 	if txErr != nil {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
+		status := http.StatusInternalServerError
+		if len(txErr.Error()) >= 10 && txErr.Error()[:10] == "forbidden:" {
+			status = http.StatusForbidden
+		}
+		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": txErr.Error()})
 		return
 	}

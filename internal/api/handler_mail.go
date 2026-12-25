@@ -181,25 +181,34 @@ func (h *MailHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		input.Owner = &uid
 	}
 
-	pwdToStore := input.Password
-	oauthSecretToStore := input.OAuthClientSecret
-	oauthRefreshToStore := input.OAuthRefreshToken
-	if h.cfg != nil && h.cfg.SecretKey != "" {
-		if pwdToStore != "" {
-			if enc, err := crypto.EncryptString(pwdToStore, h.cfg.SecretKey); err == nil {
-				pwdToStore = enc
+	encryptSecretField := func(val string) (string, error) {
+		if val == "" || h.cfg == nil || h.cfg.SecretKey == "" {
+			if val != "" && (h.cfg == nil || h.cfg.SecretKey == "") {
+				return "", fmt.Errorf("encryption key unavailable; refusing to store plaintext credential")
 			}
+			return val, nil
 		}
-		if oauthSecretToStore != "" {
-			if enc, err := crypto.EncryptString(oauthSecretToStore, h.cfg.SecretKey); err == nil {
-				oauthSecretToStore = enc
-			}
+		enc, err := crypto.EncryptString(val, h.cfg.SecretKey)
+		if err != nil {
+			return "", fmt.Errorf("failed encrypting credential: %w", err)
 		}
-		if oauthRefreshToStore != "" {
-			if enc, err := crypto.EncryptString(oauthRefreshToStore, h.cfg.SecretKey); err == nil {
-				oauthRefreshToStore = enc
-			}
-		}
+		return enc, nil
+	}
+
+	pwdToStore, err := encryptSecretField(input.Password)
+	if err != nil {
+		http.Error(w, `{"detail": "Failed to securely encrypt mail password."}`, http.StatusInternalServerError)
+		return
+	}
+	oauthSecretToStore, err := encryptSecretField(input.OAuthClientSecret)
+	if err != nil {
+		http.Error(w, `{"detail": "Failed to securely encrypt OAuth client secret."}`, http.StatusInternalServerError)
+		return
+	}
+	oauthRefreshToStore, err := encryptSecretField(input.OAuthRefreshToken)
+	if err != nil {
+		http.Error(w, `{"detail": "Failed to securely encrypt OAuth refresh token."}`, http.StatusInternalServerError)
+		return
 	}
 
 	res, err := h.db.Exec(`
@@ -300,13 +309,16 @@ func (h *MailHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE mail_accounts SET username = ? WHERE id = ?", *input.Username, id)
 	}
 	if input.Password != nil && strings.Trim(*input.Password, "*") != "" {
-		pwdToStore := *input.Password
-		if h.cfg != nil && h.cfg.SecretKey != "" {
-			if enc, err := crypto.EncryptString(pwdToStore, h.cfg.SecretKey); err == nil {
-				pwdToStore = enc
-			}
+		if h.cfg == nil || h.cfg.SecretKey == "" {
+			http.Error(w, `{"detail": "Encryption key unavailable; refusing to store plaintext credential."}`, http.StatusInternalServerError)
+			return
 		}
-		_, _ = h.db.Exec("UPDATE mail_accounts SET password = ? WHERE id = ?", pwdToStore, id)
+		enc, err := crypto.EncryptString(*input.Password, h.cfg.SecretKey)
+		if err != nil {
+			http.Error(w, `{"detail": "Failed to securely encrypt mail password."}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = h.db.Exec("UPDATE mail_accounts SET password = ? WHERE id = ?", enc, id)
 	}
 	if input.AuthType != nil {
 		_, _ = h.db.Exec("UPDATE mail_accounts SET auth_type = ? WHERE id = ?", *input.AuthType, id)
@@ -315,22 +327,28 @@ func (h *MailHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_client_id = ? WHERE id = ?", *input.OAuthClientID, id)
 	}
 	if input.OAuthClientSecret != nil && strings.Trim(*input.OAuthClientSecret, "*") != "" {
-		secToStore := *input.OAuthClientSecret
-		if h.cfg != nil && h.cfg.SecretKey != "" {
-			if enc, err := crypto.EncryptString(secToStore, h.cfg.SecretKey); err == nil {
-				secToStore = enc
-			}
+		if h.cfg == nil || h.cfg.SecretKey == "" {
+			http.Error(w, `{"detail": "Encryption key unavailable; refusing to store plaintext credential."}`, http.StatusInternalServerError)
+			return
 		}
-		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_client_secret = ? WHERE id = ?", secToStore, id)
+		enc, err := crypto.EncryptString(*input.OAuthClientSecret, h.cfg.SecretKey)
+		if err != nil {
+			http.Error(w, `{"detail": "Failed to securely encrypt OAuth client secret."}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_client_secret = ? WHERE id = ?", enc, id)
 	}
 	if input.OAuthRefreshToken != nil && strings.Trim(*input.OAuthRefreshToken, "*") != "" {
-		refToStore := *input.OAuthRefreshToken
-		if h.cfg != nil && h.cfg.SecretKey != "" {
-			if enc, err := crypto.EncryptString(refToStore, h.cfg.SecretKey); err == nil {
-				refToStore = enc
-			}
+		if h.cfg == nil || h.cfg.SecretKey == "" {
+			http.Error(w, `{"detail": "Encryption key unavailable; refusing to store plaintext credential."}`, http.StatusInternalServerError)
+			return
 		}
-		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_refresh_token = ? WHERE id = ?", refToStore, id)
+		enc, err := crypto.EncryptString(*input.OAuthRefreshToken, h.cfg.SecretKey)
+		if err != nil {
+			http.Error(w, `{"detail": "Failed to securely encrypt OAuth refresh token."}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_refresh_token = ? WHERE id = ?", enc, id)
 	}
 	if input.OAuthTokenURL != nil {
 		_, _ = h.db.Exec("UPDATE mail_accounts SET oauth_token_url = ? WHERE id = ?", *input.OAuthTokenURL, id)

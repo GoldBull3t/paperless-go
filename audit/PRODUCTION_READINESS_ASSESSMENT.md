@@ -1,33 +1,21 @@
 # Production Readiness Assessment — `paperless-go`
 
-**Overall Verdict:** **🔴 NOT READY**
+**Assessment Date:** 2026-12-25 (Commit `f6cd0a8`)  
+**Overall Verdict:** **🟡 NOT PRODUCTION READY FOR CONFIDENTIAL DATA** (4 open HIGH code blockers + unverified runtime/security gates)
 
-| Dimension | Rating | Evidence Summary |
+| Dimension | Rating | Evidence / Rationale |
 | :--- | :---: | :--- |
-| Security (Auth, AuthZ, Vault, XSS, SSRF) | 🔴 Fail | 2 CRITICAL, 12 HIGH confirmed vulnerabilities (`M-001`..`M-019`). |
-| Backend Architecture | 🟡 Partial | Clean single-binary Go + SQLite WAL design, but unretried writes & stubbed endpoints. |
-| Frontend Architecture | 🟡 Partial | Solid official Angular SPA v3.3.2; custom Go portals copy-paste CSS/JS/HTML. |
-| Functional Correctness | 🔴 Fail | Silent data loss in `BulkEdit` `merge`, broken PDF ops on encrypted docs, stray JS on `/scan`. |
-| Data Integrity | 🔴 Fail | `RotateVaultKey` breaks recovery key; `ToggleDocument` ignores crypto errors; `Merge` corrupts `zstd:`. |
-| Performance | 🟡 Partial | Fast cold boot & small footprint; unpaginated `SELECT d.id` and full-RAM vault decrypt need fixing. |
-| Reliability | 🟡 Partial | WAL + DLQ + crash recovery exist; queue channel can block and goroutines can leak on timeout. |
-| Accessibility | 🟡 Partial | Semantic Bootstrap 5 base, but missing labels, `aria-live`, contrast issues on custom portals. |
-| UI/UX | 🟡 Partial | Polished Angular UI; `/scan` broken text & misleading `ui_settings` flags. |
-| Deployment | 🟡 Partial | Non-root minimal Alpine container is strong; missing TLS proxy template & default secret placeholder. |
-| Backup & Disaster Recovery | 🔴 Fail | Automated backups omit ALL media files; `SystemBackup` omits `archive/`/`thumbnails/`. |
-| Monitoring & Observability | 🟢 Good | Structured `slog` + Prometheus `/metrics` (needs auth gating). |
-| Maintainability | 🟢 Good | Clean, compact Go packages; needs shared HTML templates for custom portals. |
-| Documentation | 🟡 Partial | README is clear and accurate; `VAULT_SECURITY_MODEL.md` claims thumbnail shredding that isn't implemented yet. |
-
-## Production Readiness Gate Checklist (0/10 Validated)
-
-- [ ] **0/10** Zero critical or high vulnerabilities unresolved after independent verification.
-- [ ] **0/10** Authorization tests passing for every document access path (list, get, preview, download, thumb, search, autocomplete, duplicates, bulk, share, vault, WS).
-- [ ] **0/10** Backup recovery tests completed via real restore (DB + originals + archive + thumbnails + keys).
-- [ ] **0/10** Database and file integrity tests passing (including vault rotation + recovery).
-- [ ] **0/10** Core workflows covered by automated E2E tests (Playwright).
-- [ ] **0/10** Zero known critical or high functional bugs.
-- [ ] **0/10** Worker crash, `SQLITE_BUSY`, and document processing failure-injection tests passing.
-- [ ] **0/10** Accessibility (`axe-core`) and responsive layout validated across desktop/mobile.
-- [ ] **0/10** Logs verified free of credentials, tokens, and confidential document contents.
-- [ ] **0/10** Documented upgrade and rollback procedure validated (Note: `paperless-go` is a Go rewrite, not a patched Python fork, so upstream Paperless-ngx updates require API/UI parity tracking rather than `git rebase`).
+| Security | 🟡 Conditional | Strong foundations (Argon2id vault, OIDC `sub`, CSRF, constant-time checks, `0700` data dir), but `MASTER-01`..`04` remain open. |
+| Backend Architecture | 🟢 Good | Clean Go/chi/SQLite WAL design; `BulkEdit` tx-lock issue (`MASTER-04`) needs fix. |
+| Frontend Architecture | 🟡 Fair | Upstream Angular UI is mature; custom Go HTML portals need shared templates & i18n. |
+| Functional Correctness | 🟡 Conditional | 21/21 Go test packages pass, but `MASTER-04`, `MASTER-05` (`custom_field_id`), `MASTER-16`, `MASTER-17` are real bugs. |
+| Data Integrity | 🔴 Action Required | Non-atomic `RotateVaultKeyWithRecovery` (`MASTER-02`) risks permanent document corruption. |
+| Performance | 🟡 Unbenchmarked | No 10k-doc load test run; `MASTER-04`, `MASTER-11`, `MASTER-13`, `MASTER-20` need hardening. |
+| Reliability | 🟡 Conditional | Good WAL/queue recovery; lacks failure-injection tests and real restore drill. |
+| Accessibility | 🟡 Conditional | Good progress on login/vault/scan; `A11Y-NEW-01`..`04` open and no live `axe-core` scan yet. |
+| UI/UX | 🟡 Fair | Clean visual styling on portals, but English-only & silent PDF edit failures (`MASTER-16`, `MASTER-18`). |
+| Deployment | 🟡 Conditional | Non-root minimal Alpine Dockerfile + CI `-race`/SBOM/provenance; missing `govulncheck`/`gosec`/`trivy` & hardened compose. |
+| Backup & DR | 🟡 Conditional | `VACUUM INTO` + full media zip implemented; unencrypted at rest (`MASTER-14`) & no live restore drill executed. |
+| Monitoring & Observability | 🟢 Good | Structured `slog`, `/metrics` properly gated, `/api/system/status/` (needs `PRAGMA quick_check` removed). |
+| Maintainability | 🟢 Good | Idiomatic Go packages, 53 test files; clean up untracked `.secret_key` files. |
+| Documentation | 🟢 Good | `README.md`, `docs/VAULT_SECURITY_MODEL.md`, refreshed `audit/*.md`. |

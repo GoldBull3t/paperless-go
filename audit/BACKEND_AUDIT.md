@@ -1,71 +1,65 @@
-# Backend & Architecture Audit Report — `paperless-go`
+# Backend Architecture & Quality Audit — `paperless-go`
 
 **Audit Date:** 2026-12-25  
-**Target:** Go 1.26 Backend (`cmd/server/`, `internal/*`) + SQLite WAL + FTS5
+**Target:** Commit `f6cd0a8`  
+**Stack:** Go 1.26 (`go1.27.2` local), `chi/v5`, `modernc.org/sqlite` (WAL + FTS5), `pdfcpu`, `go-imap/v2`, `gorilla/websocket`, `zstd`.
 
 ---
 
-## 1. Architecture Overview
+## 1. Architecture Summary
 
-```text
-cmd/server/main.go
-  ├── config.Load()              -> Env vars + .secret_key generation
-  ├── database.Open()            -> SQLite WAL + foreign_keys(ON) + 9 versioned migrations + FTS5
-  ├── auth.Service               -> bcrypt, user_sessions (SHA-256), TOTP, rate limiter
-  ├── backup.Manager             -> Periodic VACUUM INTO (DB only — see BE-001)
-  ├── queue.Queue                -> Buffered channel (cap 100) + Goroutine workers + SQLite DLQ
-  ├── consumer.Consumer          -> PDF/Office/OCR/Barcode/pHash/Classifier/Workflow pipeline
-  ├── consumer.Watcher           -> Consume directory polling
-  ├── consumer.MailFetcher       -> IMAPS polling + OAuth2 XOAUTH2
-  └── api.NewRouter()            -> Chi v5 router, CORS, Auth, CSRF, SecurityHeaders, WS Hub, Angular SPA
-```
+`paperless-go` is a single-binary Go rewrite of Paperless-ngx backed by SQLite in WAL mode with FTS5 full-text search, an in-process persistent task queue (`internal/queue`), directory watcher + IMAPS fetcher (`internal/consumer`), optional AI/RAG (`internal/ai`), OIDC (`internal/oidc`), eSCL network scanning (`internal/scanner`), and an AES-256-GCM + Argon2id cryptographic vault (`internal/vault`).
 
-**Strengths:**
-- Clean single-binary architecture with zero external Redis/Celery/PostgreSQL dependencies.
-- Versioned migrations (`0001`–`0009`), `PRAGMA quick_check(10)` on startup, `PRAGMA foreign_keys(ON)`, WAL mode with `busy_timeout(5000)`, periodic `wal_checkpoint(PASSIVE)` and `PRAGMA optimize`.
-- `WithTx()` helper with jittered backoff retry on `SQLITE_BUSY` and panic-safe rollback.
-- Crash recovery for persisted tasks (`RecoverInterruptedTasks`).
-- `go vet ./...` clean; all 21 Go test packages pass.
+**Major strength:** Zero external runtime broker dependency (no Redis/Celery/PostgreSQL required for single-node deployments), atomic SQLite transactions via `db.WithTx` with busy-lock retries (`internal/database/db.go:94-129`), and `VACUUM INTO` online backups (`db.go:133-139`).
 
 ---
 
-## 2. Data Integrity, Loss & Corruption Risks
+## 2. Confirmed Backend Defects & Architectural Risks
 
-| ID | Severity | File & Lines | Issue | Impact |
-| :--- | :--- | :--- | :--- | :--- |
-| **BE-001** | **HIGH** | `internal/backup/manager.go:25-45`; `internal/api/handler_documents.go:2705-2745` | Automated backup (`CreateSnapshot`) only saves `paperless.db` and **omits all media files**. On-demand `SystemBackup` only zips `paperless.db` + `originals/`, omitting `archive/`, `thumbnails/`, and encryption key recovery notice. | Catastrophic document loss on disk failure or incomplete restore. |
-| **BE-002** | **HIGH** | `internal/vault/vault.go:635-668` | `RotateVaultKey()` ignores errors from `crypto.EncryptVaultFile`, still shreds `tmpDecrypted`, updates `vault_key_version`, replaces `v.vmek`, and **never re-wraps `recovery_wrapped_key_hex`**. | Permanent document corruption/unrecoverability on rotation error or emergency recovery. |
-| **BE-003** | **HIGH** | `internal/vault/vault.go:718-765` | `ToggleDocument()` ignores errors from `EncryptVaultFile`/`DecryptVaultFile` and still flips `is_vault` in SQLite. Also never shreds pre-existing plaintext thumbnails (contradicts `docs/VAULT_SECURITY_MODEL.md`). | DB state diverges from disk encryption state; plaintext thumbnail remains on disk. |
-| **BE-004** | **HIGH** | `internal/api/handler_documents_pdf.go:115-142` | `Merge()` concatenates `content = content || '\n\n' || ?` directly in SQL even when `content` is `zstd:` compressed, and soft-deletes source documents even if `MergePDFs` failed or was skipped. | Corrupts compressed text blob; silently loses source documents on failed merge. |
-| **BE-005** | **HIGH** | `internal/api/handler_documents_bulk.go:357-405` | `BulkEdit` `merge` only bumps `modified` without merging PDFs yet still soft-deletes secondary docs when `delete_originals: true`. `rotate`, `delete_pages`, `edit_pdf`, and `remove_password` are no-op stubs returning `"OK"`. | Silent data loss and false-success responses. |
-| **BE-006** | **HIGH** | `internal/api/handler_documents_pdf.go:60-270` | `Rotate`, `Merge`, `EditPDF`, `RemovePassword` run `pdfcpu` directly against on-disk paths without decrypting/re-encrypting files when `PAPERLESS_ENCRYPTION_AT_REST=true` or `is_vault=1`. | Fails or corrupts encrypted/vault documents; ignores errors and returns `"OK"`. |
-| **BE-007** | **MEDIUM** | `internal/workflow/engine.go:119-127` | When a workflow renames a document whose `content` is `zstd:` compressed, migration `0009` trigger guard (`substr(new.content, 1, 5) != 'zstd:'`) skips updating `documents_fts`. | FTS5 search index becomes stale on title updates for compressed documents. |
-| **BE-008** | **MEDIUM** | `internal/api/handler_documents_bulk.go:395-415` | `BulkEdit` `reprocess` runs `ExtractText` / `GenerateThumbnail` on locked vault files without checking `is_vault`. | Potential overwrite or plaintext thumbnail generation for vault docs. |
-| **BE-009** | **MEDIUM** | `internal/api/handler_documents_trash.go:95-190` | `TrashAction` (`restore` / `empty`) does not check `is_vault` lock status before deleting/restoring. | Locked vault docs can be purged permanently. |
+### `BE-NEW-01` — HIGH: Non-Atomic Multi-Document Key Rotation (Permanent Data Loss Risk)
+- **Location:** `internal/vault/vault.go:633-702`
+- **Issue:** `RotateVaultKeyWithRecovery` decrypts and overwrites each document's original and archive files in place with `newVMEK`, updating `documents.vault_key_version` per document, **before** persisting `newWrappedVMEK` into `vault_config`.
+- **Failure Mode:** If document #3 of 5 fails (disk full, permission error, I/O fault), documents #1 and #2 are already encrypted with `newVMEK` on disk while `vault_config` still holds `oldVMEK`. Those documents become **permanently undecryptable** without an external backup.
+- **Remediation:** Two-phase rotation — encrypt all new copies to `*.v<new>.enc` sidecar files first, update `vault_config` and `documents.vault_key_version` in a single SQLite transaction, then atomically rename sidecars into place (and retain encrypted rollback journal until committed).
 
----
+### `BE-NEW-02` — HIGH: Heavy PDF I/O Executed Inside SQLite Write Transaction
+- **Location:** `internal/api/handler_documents_bulk.go:404-520`
+- **Issue:** `BulkEdit` `rotate`, `merge`, and `reprocess` execute `pdfProc.RotatePDF`, `pdfProc.MergePDFs`, `consumer.ExtractText`, and `consumer.GenerateThumbnail` **inside** `h.db.WithTx(...)`.
+- **Impact:** Holds SQLite's single writer lock for seconds or minutes, causing `SQLITE_BUSY` failures for all concurrent requests and background ingestion workers.
+- **Remediation:** Perform all filesystem/PDF/OCR work outside the DB transaction; open `WithTx` only to commit metadata/checksum/page_count updates.
 
-## 3. Concurrency, Transactions & Queue Reliability
+### `BE-NEW-03` — HIGH: Broken SQL Column Name in `BulkEditObjects` Custom Field Deletion
+- **Location:** `internal/api/handler_bulk.go:154-160`
+- **Issue:** Executes `DELETE FROM document_custom_fields WHERE custom_field_id = ?`. The actual column name in the schema (and used in `handler_documents_bulk.go:349` and `handler_documents_trash.go:171`) is **`field_id`**.
+- **Impact:** Bulk deleting custom fields always fails with `no such column: custom_field_id` and rolls back.
 
-- **BE-010 (MEDIUM) — Unretried Direct Writes on SQLite WAL:** Most handlers execute `db.Exec(...)` directly instead of `db.WithTx(...)`. Under concurrent uploads/edits, `SQLITE_BUSY` errors beyond `busy_timeout(5000)` fail without retry, and many errors are silently discarded (`_, _ = h.db.Exec(...)`).
-- **BE-011 (MEDIUM) — Queue Backpressure & Goroutine Leak:** `internal/queue/queue.go:54` uses a fixed buffered channel of 100 (`make(chan TaskPayload, 100)`). If 100+ tasks enqueue faster than OCR workers drain them, HTTP upload handlers block indefinitely. On 15-minute task timeout (`line 277`), legacy `p.Execute` goroutines ignore `taskCtx` and leak until process exit.
-- **BE-012 (MEDIUM) — WebSocket Hub Mutex Held During Network I/O:** `internal/api/handler_websocket.go:113-131` holds `h.mu.Lock()` while calling `conn.WriteMessage` with no write deadline across all clients. One slow/stalled client stalls broadcasts globally.
-- **BE-013 (LOW) — `auth.EnsureAdminUser` Hardcoded IDs:** `internal/auth/auth.go:95-106` inserts `ui_settings` for `user_id = 1` and `saved_views` for `owner_id = 1` instead of using `res.LastInsertId()`.
-- **BE-014 (LOW) — Unbounded `mfaChallenges` Map:** `internal/api/handler_auth.go:252` never evicts expired MFA challenge tokens unless redeemed.
+### `BE-NEW-04` — MEDIUM: `Autocomplete` Ignores Zstd Compression
+- **Location:** `internal/api/handler_search.go:591-615`
+- **Issue:** Queries `SELECT content FROM documents WHERE ... content LIKE ?` and iterates `strings.Fields(content)` without calling `compress.DecompressText(content)`.
+- **Impact:** Compressed document content either never matches or leaks compressed token fragments as autocomplete suggestions.
 
----
+### `BE-NEW-05` — MEDIUM: Incomplete Cleanup in `TrashAction` Empty
+- **Location:** `internal/api/handler_documents_trash.go:154-174`
+- **Issue:** Permanent deletion removes rows from `documents`, `documents_fts`, `document_tags`, `document_notes`, and `document_custom_fields`, but does not explicitly clean `share_links`, `document_embeddings`, `document_history`, or `share_link_bundle_items` (relying solely on FK cascade config where present).
 
-## 4. Database Query Efficiency & Performance Bottlenecks
+### `BE-NEW-06` — MEDIUM: Unbounded `allIDs` Query Still Fetches Up to 10,000 IDs Per Page Load
+- **Location:** `internal/api/handler_documents.go:425-445`
+- **Issue:** `DocumentsHandler.List` correctly replaced the unbounded count query with `SELECT COUNT(*)`, and caps `allIDs` with `LIMIT 10000` — a good improvement — but still executes the full sorted ID scan on every single page load (including `page_size=25`).
+- **Remediation:** Only populate `all` when requested or cache briefly / cap tighter when sorting by BM25.
 
-- **BE-015 (HIGH) — Full Table ID Scan in `DocumentsHandler.List`:** `internal/api/handler_documents.go:425-445` runs an unpaginated `SELECT d.id ...` for every request just to compute `totalCount` and populate `all: [...]`. On 50k–100k documents, this consumes excessive CPU, SQLite read locks, and JSON payload bandwidth on every page load.
-- **BE-016 (MEDIUM) — Broken `content__icontains` on Compressed Documents:** `internal/api/handler_documents.go:366` runs SQL `LIKE` against `d.content`, which misses matches in `zstd:`-compressed documents.
-- **BE-017 (MEDIUM) — UTF-8 Byte Slicing in Global Search:** `internal/api/handler_search.go:183` truncates `docs[i].Content[:100]` by byte index rather than runes, splitting multi-byte UTF-8 characters (`ç`, `ã`, `é`).
-- **BE-018 (LOW) — Inconsistent `TagsHandler.Get` Document Count:** `internal/api/handler_tags.go:149` counts deleted and unauthorized documents, whereas `TagsHandler.List` filters by `deleted_at IS NULL` and `owner_id`.
-- **BE-019 (LOW) — Silent Error Suppression:** Widespread `_, _ = h.db.Exec(...)` and `_, _ = json.NewEncoder(w).Encode(...)` hide DB constraint violations and disk write failures from operators and clients.
+### `BE-NEW-07` — MEDIUM: Raw SQL/Internal Error Disclosure
+- **Locations:** `internal/api/handler_users.go` (`List`, `Delete`, `ListGroups`), `internal/api/handler_mail.go:212`, `internal/api/handler_auth.go:1120`, `internal/api/handler_scan.go:111,148,210`.
+- **Issue:** Returns `err.Error()` directly in HTTP error bodies, exposing internal SQLite schema, file paths, or OIDC transport details.
 
----
+### `BE-NEW-08` — LOW: Unbounded In-Memory `os.ReadFile` in Vault Streaming & Webhook Upload
+- **Locations:** `internal/crypto/encryption.go:467`, `internal/api/handler_documents.go:1511`.
+- **Issue:** `OpenVaultDecryptedStream` buffers entire vault files into RAM; `PostDocumentWebhook` calls `io.ReadAll(file)` (up to 50 MB per request).
+- **Remediation:** Introduce chunked AEAD format `PPLX:VAULT:2` (mirroring `PPLX:ENC:2`) and stream webhook uploads directly to a `0600` temp file with `io.LimitReader`.
 
-## 5. Error Handling & API Consistency
+### `BE-NEW-09` — LOW: Untracked `.secret_key` Artifacts Created by Tests
+- **Locations:** `internal/api/data/.secret_key`, `internal/config/data/.secret_key`
+- **Issue:** Running tests without overriding `PAPERLESS_DATA_DIR` to `t.TempDir()` creates persistent `data/.secret_key` files inside source packages.
 
-- Multiple endpoints return plain text via `http.Error(...)` instead of JSON (`{"detail": "..."}`), and some pass JSON strings to `http.Error` which sets `Content-Type: text/plain; charset=utf-8` (e.g., `handler_vault.go:36`, `handler_auth.go:696`).
-- Raw internal errors (`err.Error()`) are echoed to clients in several endpoints (`handler_documents.go:1750`, `handler_mail.go:195`, `handler_auth.go:1023`).
+### `BE-NEW-10` — LOW: Duplicate `config.Load()` Inconsistency on `EncryptionKey`
+- **Location:** `internal/config/config.go:137`
+- **Issue:** If `PAPERLESS_ENCRYPTION_KEY` is omitted, `EncryptionKey` defaults to `SecretKey`, coupling session/credential encryption and file-at-rest encryption to the same secret.

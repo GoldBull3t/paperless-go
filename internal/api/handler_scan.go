@@ -96,6 +96,9 @@ func (h *ScanHandler) GetScanners(w http.ResponseWriter, r *http.Request) {
 
 // AddScanner registers and verifies an eSCL network scanner in the database
 func (h *ScanHandler) AddScanner(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input struct {
 		Name string `json:"name"`
 		URL  string `json:"url"`
@@ -192,6 +195,9 @@ func (h *ScanHandler) GetScannerByID(w http.ResponseWriter, r *http.Request) {
 
 // DeleteScanner removes a registered network scanner
 func (h *ScanHandler) DeleteScanner(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 	_, _ = h.db.Exec("DELETE FROM network_scanners WHERE id = ?", id)
 	w.WriteHeader(http.StatusNoContent)
@@ -199,6 +205,9 @@ func (h *ScanHandler) DeleteScanner(w http.ResponseWriter, r *http.Request) {
 
 // TestScanner probes an eSCL scanner endpoint and returns its capabilities
 func (h *ScanHandler) TestScanner(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var input struct {
 		ScannerURL string `json:"scanner_url"`
 	}
@@ -219,6 +228,9 @@ func (h *ScanHandler) TestScanner(w http.ResponseWriter, r *http.Request) {
 
 // TriggerScan initiates an eSCL scan and queues the document for consumption
 func (h *ScanHandler) TriggerScan(w http.ResponseWriter, r *http.Request) {
+	if !requireSuperuser(w, r) {
+		return
+	}
 	var opts struct {
 		ScannerID  int    `json:"scanner_id"`
 		ScannerURL string `json:"scanner_url"`
@@ -439,7 +451,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			<div class="card p-3 mb-4 border-dashed" id="addScannerCard" style="display:none; background:rgba(0,0,0,0.02);">
 				<div class="d-flex align-items-center justify-content-between mb-2">
 					<h6 class="mb-0 fw-bold">Register Network Scanner</h6>
-					<button type="button" class="btn-close btn-sm" id="btnCloseAddScanner"></button>
+					<button type="button" class="btn-close btn-sm" id="btnCloseAddScanner" aria-label="Close"></button>
 				</div>
 				<p class="small text-muted mb-3">Enter the IP or hostname of an eSCL / PWG compatible network scanner or printer.</p>
 				<div class="row g-2 mb-2">
