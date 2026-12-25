@@ -1,0 +1,48 @@
+/* Shared Design Tokens & Accessibility Baseline for paperless-go HTML Portals */
+:root {
+	--bg-app: #f4f6f8;
+	--bg-card: #ffffff;
+	--text-main: #212529;
+	--text-muted: #6c757d;
+	--border-color: #dee2e6;
+	--primary-color: #17541f;
+	--primary-hover: #124018;
+	--primary-focus-shadow: rgba(23, 84, 31, 0.25);
+	--input-bg: #ffffff;
+	--danger-color: #dc3545;
+	--success-color: #198754;
+	--warning-color: #92400e;
+	--portal-radius: 12px;
+	--portal-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg-app: #121315;
+		--bg-card: #242529;
+		--text-main: #e2e8f0;
+		--text-muted: #94a3b8;
+		--border-color: #34373d;
+		--primary-color: #1f7a2d;
+		--primary-hover: #279939;
+		--primary-focus-shadow: rgba(31, 122, 45, 0.35);
+		--input-bg: #1c1d21;
+		--warning-color: #facc15;
+	}
+}
+
+/* Consistent accessible keyboard focus indicator (WCAG 2.4.7) */
+:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+	outline: 2px solid var(--primary-color);
+	outline-offset: 2px;
+}
+
+/* Respect reduced motion preferences globally across custom portals (WCAG 2.3.3) */
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}

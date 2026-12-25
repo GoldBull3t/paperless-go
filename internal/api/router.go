@@ -576,37 +576,19 @@ func NewRouter(
 			return
 		}
 
+		ps := getPortalStrings(r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		html404 := `<!doctype html>
-<html lang="en">
+		html404 := fmt.Sprintf(`<!doctype html>
+<html lang="%s">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Page Not Found - Paperless-ngx</title>
+	<title>%s - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
 	<style>
-		:root {
-			--bg-app: #f4f6f8;
-			--bg-card: #ffffff;
-			--text-main: #212529;
-			--text-muted: #6c757d;
-			--border-color: #dee2e6;
-			--primary-color: #17541f;
-			--primary-hover: #124018;
-		}
-		@media (prefers-color-scheme: dark) {
-			:root {
-				--bg-app: #121315;
-				--bg-card: #242529;
-				--text-main: #e2e8f0;
-				--text-muted: #94a3b8;
-				--border-color: #34373d;
-				--primary-color: #1f7a2d;
-				--primary-hover: #279939;
-			}
-		}
 		body {
 			background-color: var(--bg-app);
 			color: var(--text-main);
@@ -621,11 +603,11 @@ func NewRouter(
 		.card-box {
 			background: var(--bg-card);
 			border: 1px solid var(--border-color);
-			border-radius: 12px;
+			border-radius: var(--portal-radius);
 			padding: 2.75rem 2rem;
 			text-align: center;
 			max-width: 440px;
-			box-shadow: 0 10px 25px rgba(0,0,0,0.08);
+			box-shadow: var(--portal-shadow);
 		}
 		.btn-primary {
 			background-color: var(--primary-color);
@@ -641,12 +623,12 @@ func NewRouter(
 <body>
 	<div class="card-box">
 		<h1 class="display-3 fw-bold text-muted mb-2">404</h1>
-		<h2 class="h4 mb-2">Page Not Found</h2>
-		<p class="text-muted small mb-4">The page or resource you requested could not be found on this Paperless instance.</p>
-		<a href="/" class="btn btn-primary px-4">&larr; Return to Dashboard</a>
+		<h2 class="h4 mb-2">%s</h2>
+		<p class="text-muted small mb-4">%s</p>
+		<a href="/" class="btn btn-primary px-4">%s</a>
 	</div>
 </body>
-</html>`
+</html>`, ps.HTMLLang, ps.PageNotFound, ps.PageNotFound, ps.PageNotFoundMsg, ps.ReturnHome)
 		_, _ = w.Write([]byte(html404))
 	})
 

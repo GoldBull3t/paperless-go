@@ -497,6 +497,7 @@ func (h *AuthHandler) renderLoginForm(w http.ResponseWriter, errorMsg, next stri
 	<title>Sign in - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
 	<style>
 		:root {
 			--bg-app: #f4f6f8;

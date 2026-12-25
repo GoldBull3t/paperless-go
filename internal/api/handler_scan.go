@@ -331,17 +331,19 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ps := getPortalStrings(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 
 	html := `<!doctype html>
-<html lang="en">
+<html lang="` + ps.HTMLLang + `">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Network Scanner - Paperless-ngx</title>
+	<title>` + ps.ScannerTitle + `</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
 	<style>
 		:root {
 			--bg-app: #f4f6f8;
@@ -431,7 +433,7 @@ func (h *ScanHandler) ScanPage(w http.ResponseWriter, r *http.Request) {
 			<span class="badge bg-secondary ms-1">Scanner Portal</span>
 		</div>
 		<a href="/" class="btn btn-outline-secondary btn-sm">
-			&larr; Back to Dashboard
+			` + ps.BackToDashboard + `
 		</a>
 	</header>
 

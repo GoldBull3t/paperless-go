@@ -406,29 +406,29 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusGone)
 		if isHtmlClient {
-			htmlGone := `<!doctype html>
-<html lang="en">
+			ps := getPortalStrings(r)
+			htmlGone := fmt.Sprintf(`<!doctype html>
+<html lang="%s">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Link Expired - Paperless-ngx</title>
+	<title>%s - Paperless-ngx</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
 	<style>
-		:root { --bg-app: #f4f6f8; --card-bg: #fff; --text-color: #212529; --border: #dee2e6; }
-		@media (prefers-color-scheme: dark) { :root { --bg-app: #121315; --card-bg: #242529; --text-color: #e2e8f0; --border: #34373d; } }
-		body { background: var(--bg-app); color: var(--text-color); display: flex; align-items: center; justify-content: center; min-height: 100dvh; margin: 0; padding: 1rem; font-family: system-ui, sans-serif; }
-		.card-box { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 2.5rem; text-align: center; max-width: 440px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+		body { background: var(--bg-app); color: var(--text-main); display: flex; align-items: center; justify-content: center; min-height: 100dvh; margin: 0; padding: 1rem; font-family: system-ui, sans-serif; }
+		.card-box { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--portal-radius); padding: 2.5rem; text-align: center; max-width: 440px; box-shadow: var(--portal-shadow); }
 	</style>
 </head>
 <body>
 	<div class="card-box">
-		<div style="font-size: 3rem; margin-bottom: 1rem;">&#8987;</div>
-		<h2 class="h4 mb-2">Share Link Expired</h2>
-		<p class="text-muted small mb-0">This document share link has expired and is no longer accessible. Please contact the owner for a new link.</p>
+		<div style="font-size: 3rem; margin-bottom: 1rem;" aria-hidden="true">&#8987;</div>
+		<h2 class="h4 mb-2">%s</h2>
+		<p class="text-muted small mb-0">%s</p>
 	</div>
 </body>
-</html>`
+</html>`, html.EscapeString(ps.HTMLLang), html.EscapeString(ps.ShareExpired), html.EscapeString(ps.ShareExpired), html.EscapeString(ps.ShareExpiredMsg))
 			_, _ = w.Write([]byte(htmlGone))
 		} else {
 			_, _ = w.Write([]byte("This share link has expired."))
@@ -521,14 +521,16 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 		</div>`, html.EscapeString(downloadName), fileSizeStr)
 	}
 
+	ps := getPortalStrings(r)
 	landingHtml := fmt.Sprintf(`<!doctype html>
-<html lang="en">
+<html lang="%s">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>%s - Paperless-ngx Shared Document</title>
 	<link rel="icon" type="image/x-icon" href="/static/paperless/img/favicon.ico">
 	<link rel="stylesheet" href="/static/bootstrap.min.css">
+	<link rel="stylesheet" href="/static/portals.css">
 	<style>
 		:root {
 			--bg-app: #f4f6f8;
@@ -718,6 +720,7 @@ func (h *ShareLinksHandler) PublicAccess(w http.ResponseWriter, r *http.Request)
 	</script>
 </body>
 </html>`,
+		html.EscapeString(ps.HTMLLang),
 		html.EscapeString(title),
 		html.EscapeString(title),
 		html.EscapeString(title),
